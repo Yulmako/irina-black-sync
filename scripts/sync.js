@@ -276,6 +276,25 @@ async function loadExistingPaid() {
   }
 }
 
+// zapis.kz отдаёт isNew «на сейчас»: после визита клиент уже не новый, и очередная синхронизация
+// стирала отметку «новый гость». Поэтому уже сохранённую отметку не снимаем: true остаётся true.
+async function keepNewFlags(bookings) {
+  if (!bookings.length) return 0;
+  const since = new Date(Math.min(...bookings.map((b) => new Date(b.start).getTime())) - 86400000).toISOString();
+  const known = new Set();
+  const PAGE = 1000;
+  for (let off = 0; ; off += PAGE) {
+    const res = await supabase(
+      `/rest/v1/bookings?select=id&new_client=eq.true&start=gte.${encodeURIComponent(since)}&order=id&limit=${PAGE}&offset=${off}`);
+    const part = await res.json();
+    for (const r of part) known.add(String(r.id));
+    if (part.length < PAGE) break;
+  }
+  let kept = 0;
+  for (const b of bookings) if (!b.new_client && known.has(b.id)) { b.new_client = true; kept++; }
+  return kept;
+}
+
 async function upsertBookings(bookings) {
   // Batch to keep individual requests small and reliable.
   const BATCH = 200;
@@ -305,6 +324,12 @@ async function main() {
   const { bookings, rangeStart, rangeEnd } = await fetchAllBookings();
   // Оплату подмешиваем только если в базе есть колонки; записи без новой оплаты сохраняются без полей paid/total,
   // чтобы не затереть уже сохранённую сумму.
+  try {
+    const kept = await keepNewFlags(bookings);
+    if (kept) console.log(`Отметка «новый гость» сохранена у ${kept} записей (zapis.kz уже считает их не новыми).`);
+  } catch (e) {
+    console.warn('Не удалось проверить сохранённые отметки «новый гость»: ' + (e.message || e));
+  }
   const existingPaid = await loadExistingPaid();
   const { done, totalOnly } = existingPaid ? await enrichPayments(bookings) : { done: new Set(), totalOnly: new Set() };
   const withPay = bookings.filter((b) => done.has(b.id));
