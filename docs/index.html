@@ -3596,6 +3596,7 @@
     newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (поверх данных zapis.kz)
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
+    priceManual: {}, // id записи → true: сумму правили руками, её больше не подменяет оплата zapis.kz
     priceAuto: {},   // id записи → сумма, подставленная автоматически из оплаты zapis.kz (если её не правили руками — обновляется)
     consumables: {},
     procurement: {},
@@ -3654,7 +3655,7 @@
     if(notServed) return cur != null ? cur : 0;
     const za = zapisAmount(v), paid = za ? za.sum : null;
     if(paid !== null && dayEditable && !FROZEN_DATES.has(dayStr(v.start))){
-      const untouched = cur == null || cur === suggestedPrice(v) || cur === dayClose.priceAuto[v.id];
+      const untouched = !dayClose.priceManual[v.id] && (cur == null || cur === suggestedPrice(v) || cur === dayClose.priceAuto[v.id]);
       if(untouched){ if(dayClose.priceAuto[v.id] !== paid){ dayClose.priceAuto[v.id] = paid; setTimeout(() => scheduleSave('day_close'), 0); } return paid; }
     }
     return cur != null ? cur : suggestedPrice(v);
@@ -5731,7 +5732,7 @@
     const ok = await showConfirmDialog('В незакрытых днях у ' + list.length + ' визитов (дней: ' + days + ') сумма отличается от zapis.kz. Заменить на суммы из zapis.kz? Ручные правки в этих днях тоже заменятся; закрытые дни не меняются. Позже можно подтянуть оплату по одному дню кнопкой «Подтянуть оплату».', { okText: 'Заменить' });
     dayClose.priceSyncAsked = true;
     if(ok){
-      list.forEach(b => { const sum = zapisAmount(b).sum; dayClose.prices[b.id] = sum; dayClose.priceAuto[b.id] = sum; });
+      list.forEach(b => { const sum = zapisAmount(b).sum; dayClose.prices[b.id] = sum; dayClose.priceAuto[b.id] = sum; delete dayClose.priceManual[b.id]; });
       analyticsCache.key = null;
       showReportToast('Суммы обновлены из zapis.kz: ' + list.length + '.', 5000);
     }
@@ -5745,7 +5746,7 @@
     const days = new Set(list.map(b => dayStr(b.start))).size;
     const ok = await showConfirmDialog('Заменить суммы у ' + list.length + ' визитов (дней: ' + days + ') на данные zapis.kz? Ручные правки в этих днях тоже заменятся; закрытые дни не меняются.', { okText: 'Заменить' });
     if(!ok) return;
-    list.forEach(b => { const sum = zapisAmount(b).sum; dayClose.prices[b.id] = sum; dayClose.priceAuto[b.id] = sum; });
+    list.forEach(b => { const sum = zapisAmount(b).sum; dayClose.prices[b.id] = sum; dayClose.priceAuto[b.id] = sum; delete dayClose.priceManual[b.id]; });
     dayClose.priceSyncAsked = true;
     analyticsCache.key = null;
     scheduleSave('day_close');
@@ -5763,7 +5764,7 @@
       const ok = await showConfirmDialog('У ' + diff.length + ' визитов сумма отличается от оплаченной в zapis.kz (в том числе ваши ручные правки). Заменить на оплаченные?', { okText: 'Заменить' });
       if(!ok) return;
     }
-    list.forEach(v => { const paid = zapisAmount(v).sum; dayClose.prices[v.id] = paid; dayClose.priceAuto[v.id] = paid; });
+    list.forEach(v => { const paid = zapisAmount(v).sum; dayClose.prices[v.id] = paid; dayClose.priceAuto[v.id] = paid; delete dayClose.priceManual[v.id]; });
     scheduleSave('day_close');
     renderCloseDay();
     showReportToast('Суммы обновлены из zapis.kz: ' + list.length + '.', 4000);
@@ -5874,6 +5875,10 @@
   document.getElementById('closeDayGroups').addEventListener('input', e => {
     if(dayClose.closed[document.getElementById('closeDayDate').value]) return;
     if(e.target.matches('input[type="number"]:not(.cd-cons-cost):not(.cd-cons-qty):not(.cd-adj-amount)')){
+      if(e.target.closest('.cd-price-wrap')){
+        const row = e.target.closest('.cd-visit');
+        if(row && row.dataset.booking) dayClose.priceManual[row.dataset.booking] = true;   // ручная правка: сумму из zapis.kz больше не подставляем
+      }
       updateCloseDayTotals();
       if(e.target.closest('.cd-price-wrap')) scheduleSave('day_close');   // ручная цена сохраняется сразу, чтобы автообновление её не затёрло
     }
@@ -7352,7 +7357,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -7457,6 +7462,7 @@
     const dc = kv.day_close || {};
     dayClose.prices = dc.prices || {};
     dayClose.priceAuto = dc.priceAuto || {};
+    dayClose.priceManual = dc.priceManual || {};
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
     dayClose.staffFines = dc.staffFines || {};
