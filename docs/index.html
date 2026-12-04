@@ -1466,7 +1466,7 @@
       <div class="empty" id="analyticsEmpty" hidden><b>Нет данных за этот период</b>Попробуйте выбрать другой диапазон.</div>
     </div>
 
-    <div class="panel" id="newClientsPanel">
+    <div class="panel" id="newClientsPanel" style="margin-bottom:22px;">
       <div class="grid-head">
         <div class="panel-heading">Новые клиенты за период</div>
         <div class="analytics-controls grid-tools">
@@ -2908,7 +2908,7 @@
   // Новые клиенты за период Аналитики: один ряд на клиента (его первый «новый» визит в периоде).
   // Те же правила, что в Закрытии дня: отметка zapis.kz или ручная звёздочка; неявки и отменённые визиты не считаются.
   let newClientRows = [];
-  function renderNewClients(from, to){
+  function newClientsInPeriod(from, to){
     const byKey = new Map();
     const list = state.bookings.filter(b => { const d = dayStr(b.start); return d >= from && d <= to; })
       .sort((a, b) => new Date(a.start) - new Date(b.start));
@@ -2918,10 +2918,13 @@
       if(k && !byKey.has(String(k))) byKey.set(String(k), b);
     }
     const stLabel = id => ({ completed: 'Завершена', pending: 'Ожидает' }[visitStatus(id)] || 'Ожидает');
-    newClientRows = Array.from(byKey.values()).map(b => ({
+    return Array.from(byKey.values()).map(b => ({
       date: dayStr(b.start), time: timeStr(b.start), name: b.client_name || 'Без имени', phone: b.client_phone || '',
       master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id),
     }));
+  }
+  function renderNewClients(from, to){
+    newClientRows = newClientsInPeriod(from, to);
     const el = document.getElementById('analyticsNewClients');
     if(el) el.textContent = String(newClientRows.length);
     const body = document.getElementById('newClientsBody'), empty = document.getElementById('newClientsEmpty');
@@ -5592,11 +5595,16 @@
     for(const c of data.consumables){ const m = byM.get(c.master); if(m) m.cons += Number(c.total); }
     for(const x of data.serviceCounts){ const m = byM.get(x.master); if(m) m.svc += Number(x.count); }
     for(const a of data.salaryAdj){ const m = byM.get(a.master); if(m) m.adj += Number(a.amount); }
+    // новые клиенты периода: клиент считается один раз, у мастера его первого «нового» визита
+    const newRows = newClientsInPeriod(from, to);
+    for(const m of byM.values()) m.newCl = 0;
+    for(const r of newRows){ const m = byM.get(r.master); if(m) m.newCl++; }
+    const newTotal = newRows.length;
     const masters = Array.from(byM.values()).map(m => {
       const profit = m.rev - m.cons, byRate = Math.round(profit * m.rate);
       const salary = Math.round(profit * m.rate + m.adj);
       return Object.assign(m, { profit, byRate, salary, net: profit - salary });
-    }).filter(m => m.rev || m.cons || m.svc || m.adj).sort((a, b) => a.zone.localeCompare(b.zone, 'ru') || a.name.localeCompare(b.name, 'ru'));
+    }).filter(m => m.rev || m.cons || m.svc || m.adj || m.newCl).sort((a, b) => a.zone.localeCompare(b.zone, 'ru') || a.name.localeCompare(b.name, 'ru'));
     const sum = (arr, f) => arr.reduce((t, x) => t + f(x), 0);
     const totalRev = sum(masters, m => m.rev), totalCons = sum(masters, m => m.cons), totalProfit = totalRev - totalCons;
     const totalSalary = sum(masters, m => m.salary), totalAdj = sum(masters, m => m.adj), totalByRate = sum(masters, m => m.byRate);
@@ -5640,6 +5648,8 @@
       R('row', 'Прибыль', n(totalProfit), 'Общий приход − Расходники; закуп сюда не вычитается (лист «Мастера»)'),
       R('row', 'ЗП мастеров', n(totalSalary), 'По ставке ' + f0(totalByRate) + (totalAdj < 0 ? ' − ' : ' + ') + 'вычеты и поправки ' + f0(Math.abs(totalAdj)) + ' (листы «Мастера», «Вычеты»)'),
       R('total', 'ЧП салона', n(totalProfit - totalSalary), 'Прибыль − ЗП мастеров'),
+      R('blank'),
+      R('row', 'Новые клиенты', newTotal, 'Уникальные новые клиенты за период; по мастерам — лист «Мастера»'),
     ];
     if(payroll.length) summary.push(R('blank'), R('note', 'Справочно: выплаты персоналу через Закуп на ' + f0(sum(payroll, r => r[2])) + ' в закуп не входят, они идут в зарплату персонала в P&L.'));
 
@@ -5662,9 +5672,9 @@
       proc.push(R('total', 'Итого', '', sum(payroll, r => r[2])));
     }
 
-    const mast = [R('head', 'Мастер', 'Зал', 'Ставка', 'Услуг, шт', 'Выручка, ₸', 'Расходники, ₸', 'Прибыль, ₸', 'ЗП по ставке, ₸', 'Вычеты и поправки, ₸', 'ЗП мастера, ₸', 'ЧП салона, ₸')];
-    for(const m of masters) mast.push(R('row', m.name, m.zone, pct(m.rate, 'pct0'), n(m.svc), n(m.rev), n(m.cons), n(m.profit), n(m.byRate), n(m.adj), n(m.salary), n(m.net)));
-    mast.push(R('total', 'Итого', '', '', sum(masters, m => m.svc), n(totalRev), n(totalCons), n(totalProfit), n(totalByRate), n(totalAdj), n(totalSalary), n(totalProfit - totalSalary)));
+    const mast = [R('head', 'Мастер', 'Зал', 'Ставка', 'Услуг, шт', 'Новых клиентов', 'Выручка, ₸', 'Расходники, ₸', 'Прибыль, ₸', 'ЗП по ставке, ₸', 'Вычеты и поправки, ₸', 'ЗП мастера, ₸', 'ЧП салона, ₸')];
+    for(const m of masters) mast.push(R('row', m.name, m.zone, pct(m.rate, 'pct0'), n(m.svc), m.newCl, n(m.rev), n(m.cons), n(m.profit), n(m.byRate), n(m.adj), n(m.salary), n(m.net)));
+    mast.push(R('total', 'Итого', '', '', sum(masters, m => m.svc), sum(masters, m => m.newCl), n(totalRev), n(totalCons), n(totalProfit), n(totalByRate), n(totalAdj), n(totalSalary), n(totalProfit - totalSalary)));
 
     const fl = [R('head', 'Дата', 'Мастер', 'Вычет, ₸', 'Причина', 'Идёт в прибыль салона')];
     fines.forEach(r => fl.push(R('row', ...r)));
