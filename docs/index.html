@@ -6881,7 +6881,14 @@
       if(e.target.closest('#payPrev')){ payShift(-1); renderPayroll(); return; }
       if(e.target.closest('#payNext')){ payShift(1); renderPayroll(); return; }
       if(e.target.closest('#payToday')){ payP.anchor = todayStr(); if(payP.mode === 'custom'){ payP.from = payP.to = payP.anchor; } renderPayroll(); return; }
-      if(e.target.closest('#payMarkAll')){ payMarkRange(null, true); return; }
+      if(e.target.closest('#payMarkAll')){
+        const r = payRange(), by = buildPayroll(r.from, r.to).byMaster;
+        let due = 0; by.forEach(en => { due += en.t.pay - en.t.paid; });
+        const dmy = d => d.split('-').reverse().join('.');
+        showConfirmDialog('Отметить выплаченными всех мастеров за период ' + dmy(r.from) + ' — ' + dmy(r.to) + '? Будет отмечено к выплате ' + payFmt(due) + '. Отметки можно снять по мастеру или по дню кнопкой «Снять».', { okText: 'Отметить всех' })
+          .then(ok => { if(ok) payMarkRange(null, true); });
+        return;
+      }
       const act = e.target.closest('[data-act]');
       if(act){
         let members = [];
