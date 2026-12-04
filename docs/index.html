@@ -2952,6 +2952,28 @@
     tiles[3].textContent = fmt(totalProfit);
     tiles[4].textContent = fmt(totalSalary);
     tiles[5].textContent = fmt(totalNet);
+    // Вычеты, из-за которых «ЗП мастеров» может отличаться от расчёта «прибыль × ставка»: показываем списком, чтобы их можно было найти
+    {
+      const stats = document.getElementById('analyticsStats');
+      let note = document.getElementById('analyticsAdjNote');
+      if(!note && stats){
+        note = document.createElement('div'); note.id = 'analyticsAdjNote'; note.className = 'cd-status-note';
+        note.style.cssText = 'margin:8px 0 0; font-size:12.5px; line-height:1.5;';
+        stats.insertAdjacentElement('afterend', note);
+      }
+      if(note){
+        const list = [];
+        for(const date of Object.keys(dayClose.masterAdj).sort()){
+          if(date < from || date > to) continue;
+          for(const a of dayClose.masterAdj[date]) if(a.kind === 'fine') list.push({ date, a });
+        }
+        const sumF = list.reduce((t, x) => t + (adjToSalon(x.a) ? (Number(x.a.amount) || 0) : 0), 0);
+        note.hidden = !list.length;
+        note.innerHTML = list.length
+          ? 'В «ЗП мастеров» учтены вычеты на ' + fmt(sumF) + ': ' + list.map(x => esc(x.date.split('-').reverse().join('.')) + ' · ' + esc(x.a.master) + ' −' + Math.round(x.a.amount).toLocaleString('ru-RU') + ' ₸' + (x.a.note ? ' (' + esc(x.a.note) + ')' : '') + (adjToSalon(x.a) ? '' : ' [не в прибыль салона]')).join('; ')
+          : '';
+      }
+    }
 
     // ---- Популярные услуги: total count per service category, like the
     // top section of the «Услуги Август» sheet ----
@@ -3126,7 +3148,7 @@
           const bm = cm.get(cat); const arr = buckets.map(b => (bm && bm.get(b)) || 0);
           put('Услуг: '+cat, arr); exCats.push({ cat, vals: arr });
         }
-        exportMasters.push({ zone: zoneName, name: r.name, rate: r.commission_rate, rev: revV, cons: consV, cats: exCats });
+        exportMasters.push({ zone: zoneName, name: r.name, rate: r.commission_rate, rev: revV, cons: consV, adj: adjV.map(v => Math.round(v)), cats: exCats });
         }
       }
 
@@ -3252,7 +3274,10 @@
       const rRev = hr + 1, rCons = hr + 2, rProf = hr + 3, rSal = hr + 4, rNet = hr + 5;
       const lab = (row, text) => { cStr(row, 0, m.name, S.hidden); cStr(row, 1, text, S.label); };
       const profV = m.rev.map((v, i) => v - m.cons[i]);
-      const salV = profV.map(v => Math.round(v * m.rate));
+      const adjV = m.adj || profV.map(() => 0);     // вычеты, правило «до 3 000 ₸», % с продаж — как на экране Аналитики
+      const hasAdj = adjV.some(v => v);
+      const rAdj = hr + 6;
+      const salV = profV.map((v, i) => Math.round(v * m.rate) + adjV[i]);
       const netV = profV.map((v, i) => v - salV[i]);
       const sum = a => a.reduce((x, y) => x + y, 0);
       // Общая сумма
@@ -3267,14 +3292,20 @@
       row = addRow(); lab(row, 'Прибыль');
       profV.forEach((v, i) => cFor(row, C0 + i, colL(C0 + i) + rRev + '-' + colL(C0 + i) + rCons, v, S.money));
       cFor(row, lastC, rangeSum(row.r), sum(profV), S.moneyTot);
-      // ЗП мастера = Прибыль × ставка
+      // ЗП мастера = Прибыль × ставка (+ вычеты и поправки, если есть)
       row = addRow(); lab(row, 'ЗП мастера');
-      salV.forEach((v, i) => cFor(row, C0 + i, 'ROUND(' + colL(C0 + i) + rProf + '*$B$' + hr + ',0)', v, S.money));
+      salV.forEach((v, i) => cFor(row, C0 + i, 'ROUND(' + colL(C0 + i) + rProf + '*$B$' + hr + ',0)' + (hasAdj ? '+' + colL(C0 + i) + rAdj : ''), v, S.money));
       cFor(row, lastC, rangeSum(row.r), sum(salV), S.moneyTot);
       // ЧП салона = Прибыль − ЗП мастера
       row = addRow(); lab(row, 'ЧП салона');
       netV.forEach((v, i) => cFor(row, C0 + i, colL(C0 + i) + rProf + '-' + colL(C0 + i) + rSal, v, S.money));
       cFor(row, lastC, rangeSum(row.r), sum(netV), S.moneyTot);
+      if(hasAdj){
+        // уже включено в «ЗП мастера» выше: вычеты (минус), % с продажи продукции, правило «до 3 000 ₸ — 100% мастеру»
+        row = addRow(); lab(row, 'Вычеты и поправки (входят в ЗП)');
+        adjV.forEach((v, i) => { if(v) cNum(row, C0 + i, v, S.money); });
+        cFor(row, lastC, rangeSum(row.r), sum(adjV), S.moneyTot);
+      }
       metricRows.rev.push(rRev); metricRows.cons.push(rCons); metricRows.profit.push(rProf); metricRows.sal.push(rSal); metricRows.net.push(rNet);
       // услуги по категориям
       for(const c of m.cats){
@@ -3291,7 +3322,7 @@
       periodCells(t, S.hdrR, S.hdrDate);
       cStr(t, lastC, 'Итого', S.hdrR);
       const agg = (key, f) => {
-        const vals = ex.masters.map(m => { const profV = m.rev.map((v, i) => v - m.cons[i]); const salV = profV.map(v => Math.round(v * m.rate)); return f(m, profV, salV); });
+        const vals = ex.masters.map(m => { const profV = m.rev.map((v, i) => v - m.cons[i]); const salV = profV.map((v, i) => Math.round(v * m.rate) + ((m.adj && m.adj[i]) || 0)); return f(m, profV, salV); });
         return Array.from({ length: nB }, (_, i) => vals.reduce((x, v) => x + v[i], 0));
       };
       const totals = [
