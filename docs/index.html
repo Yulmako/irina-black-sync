@@ -1404,6 +1404,7 @@
       <div class="stat accent"><span class="label">Прибыль</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЗП мастеров</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЧП салона</span><span class="value">—</span></div>
+      <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
     </div>
 
     <div class="analytics-split viz-root">
@@ -1463,6 +1464,22 @@
         </table>
       </div>
       <div class="empty" id="analyticsEmpty" hidden><b>Нет данных за этот период</b>Попробуйте выбрать другой диапазон.</div>
+    </div>
+
+    <div class="panel" id="newClientsPanel">
+      <div class="grid-head">
+        <div class="panel-heading">Новые клиенты за период</div>
+        <div class="analytics-controls grid-tools">
+          <button type="button" class="refresh-btn" id="newClientsDownload">Скачать (Excel)</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Дата</th><th>Клиент</th><th>Телефон</th><th>Мастер</th><th>Услуги</th><th>Запись</th><th>Статус</th></tr></thead>
+          <tbody id="newClientsBody"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="newClientsEmpty" hidden><b>Новых клиентов за этот период нет</b>Отметка «новый» приходит из zapis.kz с момента подключения; в загруженной истории её нет. Её можно поставить вручную звёздочкой в Закрытии дня.</div>
     </div>
 
     <div class="panel grid-panel">
@@ -2888,6 +2905,39 @@
     return Array.from(seen.keys());
   }
 
+  // Новые клиенты за период Аналитики: один ряд на клиента (его первый «новый» визит в периоде).
+  // Те же правила, что в Закрытии дня: отметка zapis.kz или ручная звёздочка; неявки и отменённые визиты не считаются.
+  let newClientRows = [];
+  function renderNewClients(from, to){
+    const byKey = new Map();
+    const list = state.bookings.filter(b => { const d = dayStr(b.start); return d >= from && d <= to; })
+      .sort((a, b) => new Date(a.start) - new Date(b.start));
+    for(const b of list){
+      if(!isNewBooking(b) || b.status === 'NOT_SERVED' || visitStatus(b.id) === 'cancelled') continue;
+      const k = b.client_id || b.client_phone || b.client_name;
+      if(k && !byKey.has(String(k))) byKey.set(String(k), b);
+    }
+    const stLabel = id => ({ completed: 'Завершена', pending: 'Ожидает' }[visitStatus(id)] || 'Ожидает');
+    newClientRows = Array.from(byKey.values()).map(b => ({
+      date: dayStr(b.start), time: timeStr(b.start), name: b.client_name || 'Без имени', phone: b.client_phone || '',
+      master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id),
+    }));
+    const el = document.getElementById('analyticsNewClients');
+    if(el) el.textContent = String(newClientRows.length);
+    const body = document.getElementById('newClientsBody'), empty = document.getElementById('newClientsEmpty');
+    if(!body) return;
+    empty.hidden = newClientRows.length > 0;
+    body.innerHTML = newClientRows.map(r =>
+      '<tr><td>'+esc(r.date.split('-').reverse().join('.'))+' <span class="cd-status-note">'+esc(r.time)+'</span></td>' +
+      '<td><b>'+esc(r.name)+'</b></td><td>'+esc(r.phone)+'</td><td>'+esc(r.master)+'</td><td>'+esc(r.services)+'</td>' +
+      '<td>'+(r.online ? 'Онлайн' : 'В салоне')+'</td><td>'+esc(r.status)+'</td></tr>').join('');
+  }
+  document.getElementById('newClientsDownload').addEventListener('click', () => {
+    const from = document.getElementById('analyticsFrom').value, to = document.getElementById('analyticsTo').value;
+    const rows = [['Дата','Время','Клиент','Телефон','Мастер','Услуги','Запись','Статус']]
+      .concat(newClientRows.map(r => [r.date.split('-').reverse().join('.'), r.time, r.name, r.phone, r.master, r.services, r.online ? 'Онлайн' : 'В салоне', r.status]));
+    downloadXlsxReport('novye-klienty-' + from + '_' + to + '.xlsx', 'Новые клиенты', rows);
+  });
   function renderAnalytics(){
     const from = document.getElementById('analyticsFrom').value;
     const to = document.getElementById('analyticsTo').value;
@@ -2953,6 +3003,7 @@
     tiles[3].textContent = fmt(totalProfit);
     tiles[4].textContent = fmt(totalSalary);
     tiles[5].textContent = fmt(totalNet);
+    renderNewClients(from, to);
 
     // ---- Популярные услуги: total count per service category, like the
     // top section of the «Услуги Август» sheet ----
