@@ -1393,6 +1393,7 @@
         <input type="date" id="analyticsTo" aria-label="Период до">
       </div>
       <div class="spacer"></div>
+      <button type="button" class="refresh-btn" id="analyticsSummaryDownload" title="Excel: итоги за период и расшифровка каждого показателя (приход, расходники, закуп, прибыль, ЗП мастеров, ЧП салона)">Скачать сводный отчёт</button>
       <button type="button" class="cd-unlock-btn" id="analyticsLockBtn">Заблокировать</button>
     </div>
 
@@ -5524,6 +5525,131 @@
       showReportToast('Не удалось сформировать отчёт.');
     }
   }
+
+  // ---------------- Сводный отчёт из Аналитики: итоги периода и расшифровка каждого показателя ----------------
+  // Те же правила и те же данные, что на экране Аналитики (getSampleAnalytics), закуп — как в плитке «Закуп».
+  function buildAnalyticsSummarySheets(from, to){
+    const data = getSampleAnalytics(from, to);
+    const n = v => Math.round(Number(v) || 0);
+    const dmy = d => d.split('-').reverse().join('.');
+    const byM = new Map();
+    for(const m of data.masters) byM.set(m.name, { name: m.name, zone: m.zone || '', rate: Number(m.commission_rate) || 0, rev: 0, cons: 0, svc: 0, adj: 0 });
+    for(const r of data.revenue){ const m = byM.get(r.master); if(m) m.rev += Number(r.amount); }
+    for(const c of data.consumables){ const m = byM.get(c.master); if(m) m.cons += Number(c.total); }
+    for(const x of data.serviceCounts){ const m = byM.get(x.master); if(m) m.svc += Number(x.count); }
+    for(const a of data.salaryAdj){ const m = byM.get(a.master); if(m) m.adj += Number(a.amount); }
+    const masters = Array.from(byM.values()).map(m => {
+      const profit = m.rev - m.cons, byRate = Math.round(profit * m.rate);
+      const salary = Math.round(profit * m.rate + m.adj);
+      return Object.assign(m, { profit, byRate, salary, net: profit - salary });
+    }).filter(m => m.rev || m.cons || m.svc || m.adj).sort((a, b) => a.zone.localeCompare(b.zone, 'ru') || a.name.localeCompare(b.name, 'ru'));
+    const sum = (arr, f) => arr.reduce((t, x) => t + f(x), 0);
+    const totalRev = sum(masters, m => m.rev), totalCons = sum(masters, m => m.cons), totalProfit = totalRev - totalCons;
+    const totalSalary = sum(masters, m => m.salary), totalAdj = sum(masters, m => m.adj), totalByRate = sum(masters, m => m.byRate);
+    const salesRev = sum(data.revenue.filter(r => r.master === SALES_ROW_NAME), r => Number(r.amount));
+
+    // закуп (как в плитке: зарплатные выплаты персоналу в закуп не входят)
+    const procCat = new Map(), procItem = new Map(), procDay = new Map(), payroll = [];
+    for(const date of Object.keys(dayClose.procurement).sort()){
+      if(date < from || date > to) continue;
+      for(const p of dayClose.procurement[date]){
+        const sumP = p.qty * p.unitCost;
+        if(isPayrollProc(p)){ payroll.push([dmy(date), p.item, n(sumP)]); continue; }
+        const cat = p.category || 'Расходники';
+        procCat.set(cat, (procCat.get(cat) || 0) + sumP);
+        const k = cat + '||' + p.item, e = procItem.get(k) || { cat, item: p.item, qty: 0, sum: 0 };
+        e.qty += Number(p.qty) || 0; e.sum += sumP; procItem.set(k, e);
+        procDay.set(date, (procDay.get(date) || 0) + sumP);
+      }
+    }
+    const totalProc = sum(Array.from(procCat.values()), v => v);
+
+    // по дням
+    const days = new Map();
+    const dayE = d => { if(!days.has(d)) days.set(d, { rev: 0, cons: 0 }); return days.get(d); };
+    for(const r of data.revenue) dayE(r.entry_date).rev += Number(r.amount);
+    for(const c of data.consumables) dayE(c.entry_date).cons += Number(c.total);
+    // расходники по позициям
+    const consItem = new Map();
+    for(const c of data.consumables){
+      const e = consItem.get(c.item) || { qty: 0, sum: 0 };
+      e.qty += Number(c.qty) || 0; e.sum += Number(c.total); consItem.set(c.item, e);
+    }
+    // вычеты
+    const fines = [];
+    for(const date of Object.keys(dayClose.masterAdj).sort()){
+      if(date < from || date > to) continue;
+      for(const a of dayClose.masterAdj[date]) if(a.kind === 'fine') fines.push([dmy(date), a.master, n(a.amount), a.note || '', adjToSalon(a) ? 'да' : 'нет']);
+    }
+
+    const period = dmy(from) + ' — ' + dmy(to);
+    const summary = [
+      ['Сводный отчёт за период', period], [],
+      ['Показатель', 'Сумма, ₸', 'Из чего складывается'],
+      ['Общий приход', n(totalRev), 'Услуги ' + n(totalRev - salesRev).toLocaleString('ru-RU') + ' ₸ + продажа продукции ' + n(salesRev).toLocaleString('ru-RU') + ' ₸ (лист «Приход»)'],
+      ['Расходники', n(totalCons), 'Расходники визитов, вычитаются из цены услуги (лист «Расходники»)'],
+      ['Закуп', n(totalProc), Array.from(procCat.entries()).map(([c, v]) => c + ' ' + n(v).toLocaleString('ru-RU')).join(' · ') + ' (лист «Закуп»)'],
+      ['Прибыль', n(totalProfit), 'Общий приход − Расходники; закуп сюда не вычитается (лист «Мастера»)'],
+      ['ЗП мастеров', n(totalSalary), 'По ставке ' + n(totalByRate).toLocaleString('ru-RU') + ' ₸ ' + (totalAdj < 0 ? '−' : '+') + ' вычеты и поправки ' + Math.abs(n(totalAdj)).toLocaleString('ru-RU') + ' ₸ (листы «Мастера», «Вычеты»)'],
+      ['ЧП салона', n(totalProfit - totalSalary), 'Прибыль − ЗП мастеров'],
+    ];
+    if(payroll.length) summary.push([], ['Справочно: выплаты персоналу через Закуп (в закуп не входят, идут в зарплату персонала в P&L)', sum(payroll, r => r[2])]);
+
+    const income = [['Приход по мастерам'], ['Мастер', 'Зал', 'Услуг, шт', 'Выручка, ₸', 'Доля, %']];
+    for(const m of masters.filter(m => m.rev || m.svc)) income.push([m.name, m.zone, n(m.svc), n(m.rev), totalRev ? Math.round(m.rev / totalRev * 1000) / 10 : 0]);
+    income.push(['Итого', '', sum(masters, m => m.svc), n(totalRev), 100], [], ['Приход по дням'], ['Дата', 'Приход, ₸', 'Расходники, ₸', 'Прибыль, ₸']);
+    for(const d of Array.from(days.keys()).sort()){ const e = days.get(d); income.push([dmy(d), n(e.rev), n(e.cons), n(e.rev - e.cons)]); }
+    income.push(['Итого', n(totalRev), n(totalCons), n(totalProfit)]);
+
+    const cons = [['Расходники по позициям'], ['Позиция', 'Кол-во', 'Сумма, ₸']];
+    for(const [item, e] of Array.from(consItem.entries()).sort((a, b) => b[1].sum - a[1].sum)) cons.push([item, e.qty, n(e.sum)]);
+    cons.push(['Итого', '', n(totalCons)], [], ['Расходники по мастерам'], ['Мастер', 'Сумма, ₸']);
+    for(const m of masters.filter(m => m.cons).sort((a, b) => b.cons - a.cons)) cons.push([m.name, n(m.cons)]);
+    cons.push(['Итого', n(totalCons)]);
+
+    const proc = [['Закуп по категориям'], ['Категория', 'Сумма, ₸']];
+    for(const [c, v] of procCat) proc.push([c, n(v)]);
+    proc.push(['Итого', n(totalProc)], [], ['Закуп по позициям'], ['Категория', 'Позиция', 'Кол-во', 'Сумма, ₸']);
+    for(const e of Array.from(procItem.values()).sort((a, b) => a.cat.localeCompare(b.cat, 'ru') || b.sum - a.sum)) proc.push([e.cat, e.item, e.qty, n(e.sum)]);
+    proc.push(['Итого', '', '', n(totalProc)], [], ['Закуп по дням'], ['Дата', 'Сумма, ₸']);
+    for(const d of Array.from(procDay.keys()).sort()) proc.push([dmy(d), n(procDay.get(d))]);
+    if(payroll.length){ proc.push([], ['Выплаты персоналу через Закуп (в закуп не входят)'], ['Дата', 'Позиция', 'Сумма, ₸']); payroll.forEach(r => proc.push(r)); }
+
+    const mast = [['Мастер', 'Зал', 'Ставка, %', 'Услуг, шт', 'Выручка, ₸', 'Расходники, ₸', 'Прибыль, ₸', 'ЗП по ставке, ₸', 'Вычеты и поправки, ₸', 'ЗП мастера, ₸', 'ЧП салона, ₸']];
+    for(const m of masters) mast.push([m.name, m.zone, Math.round(m.rate * 100), n(m.svc), n(m.rev), n(m.cons), n(m.profit), n(m.byRate), n(m.adj), n(m.salary), n(m.net)]);
+    mast.push(['Итого', '', '', sum(masters, m => m.svc), n(totalRev), n(totalCons), n(totalProfit), n(totalByRate), n(totalAdj), n(totalSalary), n(totalProfit - totalSalary)]);
+
+    const fl = [['Дата', 'Мастер', 'Вычет, ₸', 'Причина', 'Идёт в прибыль салона']];
+    fines.forEach(r => fl.push(r));
+    if(!fines.length) fl.push(['Вычетов за период нет']);
+    else fl.push(['Итого', '', sum(fines, r => r[2])]);
+
+    return [{ name: 'Сводка', rows: summary }, { name: 'Приход', rows: income }, { name: 'Расходники', rows: cons },
+            { name: 'Закуп', rows: proc }, { name: 'Мастера', rows: mast }, { name: 'Вычеты', rows: fl }];
+  }
+  function sheetsToXlsxBlob(sheets){
+    const wb = XLSX.utils.book_new();
+    for(const sh of sheets){
+      const ws = XLSX.utils.aoa_to_sheet(sh.rows);
+      const colCount = sh.rows.reduce((c, r) => Math.max(c, r.length), 0);
+      ws['!cols'] = Array.from({length: colCount}, (_, i) => ({ wch: Math.min(sh.rows.reduce((w, r) => Math.max(w, i === 2 && sh.name === 'Сводка' ? 0 : String(r[i] == null ? '' : r[i]).length), 8) + 2, 46) }));
+      for(const addr in ws){ if(addr[0] !== '!' && ws[addr].t === 'n') ws[addr].z = '#,##0'; }
+      XLSX.utils.book_append_sheet(wb, ws, sh.name);
+    }
+    return new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  }
+  document.getElementById('analyticsSummaryDownload').addEventListener('click', () => {
+    const from = document.getElementById('analyticsFrom').value, to = document.getElementById('analyticsTo').value;
+    if(!from || !to || from > to){ showReportToast('Выберите период.'); return; }
+    if(typeof XLSX === 'undefined'){ showReportToast('Не удалось сформировать отчёт: библиотека Excel не загрузилась.'); return; }
+    try{
+      const blob = sheetsToXlsxBlob(buildAnalyticsSummarySheets(from, to));
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob); a.download = 'svodnyj-otchet-' + from + '_' + to + '.xlsx';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    }catch(err){ showReportToast('Не удалось сформировать отчёт.'); }
+  });
   // Только завершённые визиты — то же правило, что даёт итоги дня.
   function buildMastersReportRows(date){
     const visits = state.bookings.filter(b => dayStr(b.start) === date);
