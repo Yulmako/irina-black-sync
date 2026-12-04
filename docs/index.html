@@ -2952,28 +2952,6 @@
     tiles[3].textContent = fmt(totalProfit);
     tiles[4].textContent = fmt(totalSalary);
     tiles[5].textContent = fmt(totalNet);
-    // Вычеты, из-за которых «ЗП мастеров» может отличаться от расчёта «прибыль × ставка»: показываем списком, чтобы их можно было найти
-    {
-      const stats = document.getElementById('analyticsStats');
-      let note = document.getElementById('analyticsAdjNote');
-      if(!note && stats){
-        note = document.createElement('div'); note.id = 'analyticsAdjNote'; note.className = 'cd-status-note';
-        note.style.cssText = 'margin:8px 0 0; font-size:12.5px; line-height:1.5;';
-        stats.insertAdjacentElement('afterend', note);
-      }
-      if(note){
-        const list = [];
-        for(const date of Object.keys(dayClose.masterAdj).sort()){
-          if(date < from || date > to) continue;
-          for(const a of dayClose.masterAdj[date]) if(a.kind === 'fine') list.push({ date, a });
-        }
-        const sumF = list.reduce((t, x) => t + (adjToSalon(x.a) ? (Number(x.a.amount) || 0) : 0), 0);
-        note.hidden = !list.length;
-        note.innerHTML = list.length
-          ? 'В «ЗП мастеров» учтены вычеты на ' + fmt(sumF) + ': ' + list.map(x => esc(x.date.split('-').reverse().join('.')) + ' · ' + esc(x.a.master) + ' −' + Math.round(x.a.amount).toLocaleString('ru-RU') + ' ₸' + (x.a.note ? ' (' + esc(x.a.note) + ')' : '') + (adjToSalon(x.a) ? '' : ' [не в прибыль салона]')).join('; ')
-          : '';
-      }
-    }
 
     // ---- Популярные услуги: total count per service category, like the
     // top section of the «Услуги Август» sheet ----
@@ -3063,6 +3041,17 @@
     const revByMasterBucket = sumByMasterBucket(data.revenue, r => Number(r.amount));
     const consByMasterBucket = sumByMasterBucket(data.consumables, c => Number(c.total));
     const adjByMasterBucket = sumByMasterBucket(data.salaryAdj, a => Number(a.amount));
+    // вычеты мастерам с причинами — для подсказок в строке «Вычеты и поправки»
+    const fineNotes = new Map();
+    for(const date of Object.keys(dayClose.masterAdj)){
+      if(date < from || date > to) continue;
+      for(const a of dayClose.masterAdj[date]){
+        if(a.kind !== 'fine') continue;
+        const key = a.master+'||'+bucketKey(date, gridGran);
+        if(!fineNotes.has(key)) fineNotes.set(key, []);
+        fineNotes.get(key).push(date.split('-').reverse().join('.') + ': −' + Math.round(a.amount).toLocaleString('ru-RU') + ' ₸' + (a.note ? ' (' + a.note + ')' : '') + (adjToSalon(a) ? '' : ' — не в прибыль салона'));
+      }
+    }
     // master -> category -> "bucket" -> count
     const catByMaster = new Map();
     for(const s of data.serviceCounts){
@@ -3164,6 +3153,12 @@
 
         gridHtml += '<tr class="metric-row"><td>Расходники</td>'+cons.cells+'<td class="num">'+fmt(cons.total)+'</td></tr>';
         gridHtml += '<tr class="metric-row"><td>Прибыль</td>'+profitCells.map(p=>p.td).join('')+'<td class="num">'+fmt(rev.total-cons.total)+'</td></tr>';
+        const adjCells = buckets.map(b => Math.round(adjByMasterBucket.get(r.name+'||'+b) || 0));
+        if(adjCells.some(v => v)){
+          gridHtml += '<tr class="metric-row"><td title="Вычеты, процент с продажи продукции и правило «до 3 000 ₸»: входят в ЗП мастера">Вычеты и поправки</td>' +
+            adjCells.map((v, i) => { const notes = fineNotes.get(r.name+'||'+buckets[i]); return '<td class="num'+(v?'':' zero')+'"'+(notes ? ' title="'+esc(notes.join('\n'))+'"' : '')+'>'+(v ? (v > 0 ? '+' : '−')+fmt(Math.abs(v)) : '—')+'</td>'; }).join('') +
+            '<td class="num">'+(adjCells.reduce((t,v)=>t+v,0) >= 0 ? '+' : '−')+fmt(Math.abs(adjCells.reduce((t,v)=>t+v,0)))+'</td></tr>';
+        }
         gridHtml += '<tr class="metric-row"><td>ЗП мастера</td>'+salaryCells.map(v=>'<td class="num'+(v?'':' zero')+'">'+(v?fmt(v):'—')+'</td>').join('')+'<td class="num">'+fmt(salaryCells.reduce((s,v)=>s+v,0))+'</td></tr>';
         gridHtml += '<tr class="metric-row"><td>ЧП салона</td>'+netCells.map(v=>'<td class="num'+(v?'':' zero')+'">'+(v?fmt(v):'—')+'</td>').join('')+'<td class="num">'+fmt(netCells.reduce((s,v)=>s+v,0))+'</td></tr>';
 
