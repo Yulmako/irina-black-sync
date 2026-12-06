@@ -1205,6 +1205,7 @@
     <div class="panel">
       <div class="filters">
         <input type="search" id="searchClients" placeholder="Поиск клиента по имени или телефону…">
+        <select id="statusClients" title="Статус клиента: Спящие — не были больше 30 дней; Первичные — 1 визит; Вторичные — 2 визита; Постоянные — 3 и больше"></select>
         <select id="sortClients">
           <option value="visits">Сортировка: по визитам</option>
           <option value="last">По последнему визиту</option>
@@ -1216,7 +1217,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Откуда пришёл клиент. По умолчанию определяется по первой записи (онлайн или вручную), можно выбрать другой вариант.">Источник</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
+          <thead><tr><th>Клиент</th><th>Визитов</th><th title="Постоянные — 3+ визита; Вторичные — 2; Первичные — 1; Спящие — не были больше 30 дней без будущей записи">Статус</th><th>Последний визит</th><th>Основной мастер</th><th title="Откуда пришёл клиент. По умолчанию определяется по первой записи (онлайн или вручную), можно выбрать другой вариант.">Источник</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
           <tbody id="clientsBody"></tbody>
         </table>
       </div>
@@ -1995,7 +1996,7 @@
 
   const state = { bookings: [], tab: 'bookings', bookingSortKey: 'date', bookingSortDir: 'asc',
     search: '', status: '', master: '', dateFrom: '', dateTo: '',
-    clientSearch: '', clientSort: 'visits', masterSearch: '', consSearch: '', invSearch: '',
+    clientSearch: '', clientStatus: '', clientSort: 'visits', masterSearch: '', consSearch: '', invSearch: '',
     invHistorySearch: '', invHistoryType: '', invHistoryFrom: '', invHistoryTo: '', invChartBucket: null,
     analyticsExpanded: new Set(), gridGranularity: 'auto', gridExport: null, inventoryEdits: [], invStockFilter: '', invCategoryFilter: '', invHistoryCategory: '',
     pnlUnlocked: false, invEditingItem: null, masterEditing: null,
@@ -2255,6 +2256,7 @@
       if(!map.has(key)) map.set(key, { id:key, name:b.client_name, phone:b.client_phone, visits:0, lastVisit:null, masters:{} });
       const c = map.get(key);
       c.visits += 1;
+      if(!isImportedBooking(b) && b.status !== 'NOT_SERVED' && visitStatus(b.id) !== 'cancelled'){ if(new Date(b.start).getTime() <= Date.now()){ c.done = (c.done||0) + 1; if(!c.lastDone || new Date(b.start) > new Date(c.lastDone)) c.lastDone = b.start; } else c.future = true; }
       if(!isImportedBooking(b)){ c.real = (c.real||0) + 1; if(b.online) c.onl = (c.onl||0) + 1; if(!c.firstAt || new Date(b.start) < new Date(c.firstAt)){ c.firstAt = b.start; c.firstOnline = !!b.online; } }
       if(!c.lastVisit || new Date(b.start) > new Date(c.lastVisit)){ c.lastVisit = b.start; c.name = b.client_name || c.name; c.phone = b.client_phone || c.phone; }
       c.masters[visitMaster(b)] = (c.masters[visitMaster(b)]||0) + 1;
@@ -2266,10 +2268,25 @@
     });
   }
 
+  // Статусы клиентов (считаются автоматически по реальным визитам из записей; импортированная история без клиентов не учитывается):
+  //   Спящие — последний визит больше 30 дней назад и нет будущей записи; остальные по числу визитов:
+  //   Первичные — 0–1 визит, Вторичные — 2 визита, Постоянные — 3 и больше.
+  const CLIENT_STATUSES = ['Постоянные', 'Первичные', 'Вторичные', 'Спящие'];
+  function clientStatusOf(c){
+    if(!c.real) return '';
+    if(c.done && !c.future && daysBetweenStr(dayStr(c.lastDone), todayStr()) > CLIENT_LAPSE_DAYS) return 'Спящие';
+    if((c.done || 0) >= 3) return 'Постоянные';
+    if(c.done === 2) return 'Вторичные';
+    return 'Первичные';
+  }
   function filteredClients(){
     const q = state.clientSearch.trim().toLowerCase();
     let list = buildClients();
+    for(const c of list) c.status = clientStatusOf(c);
     if(q) list = list.filter(c => (c.name||'').toLowerCase().includes(q) || (c.phone||'').includes(q));
+    const stCounts = {}; for(const c of list) if(c.status) stCounts[c.status] = (stCounts[c.status] || 0) + 1;
+    filteredClients.counts = stCounts;
+    if(state.clientStatus) list = list.filter(c => c.status === state.clientStatus);
     if(state.clientSort === 'visits') list.sort((a,b)=> b.visits - a.visits);
     else if(state.clientSort === 'last') list.sort((a,b)=> new Date(b.lastVisit) - new Date(a.lastVisit));
     else list.sort((a,b)=> (a.name||'').localeCompare(b.name||'','ru'));
@@ -2302,11 +2319,11 @@
   document.getElementById('clientsDownload').addEventListener('click', () => {
     const contacts = clientContactMap();
     const list = filteredClients();
-    const rows = [['Клиент','Телефон','Визитов','Первый визит','Последний визит','Основной мастер','Источник','Источник задан вручную','Новый клиент','Последний звонок','Комментарий администратора']];
+    const rows = [['Клиент','Телефон','Статус','Визитов','Первый визит','Последний визит','Основной мастер','Источник','Источник задан вручную','Новый клиент','Последний звонок','Комментарий администратора']];
     const newKeys = new Set(state.bookings.filter(b => isNewBooking(b) && b.status !== 'NOT_SERVED').map(b => String(clientKeyOf(b))));
     for(const c of list){
       const ct = contacts.get(String(c.id));
-      rows.push([c.name || 'Без имени', c.phone || '', c.visits, c.firstAt ? dayStr(c.firstAt) .split('-').reverse().join('.') : '', c.lastVisit ? dayStr(c.lastVisit).split('-').reverse().join('.') : '',
+      rows.push([c.name || 'Без имени', c.phone || '', c.status || '', c.visits, c.firstAt ? dayStr(c.firstAt) .split('-').reverse().join('.') : '', c.lastVisit ? dayStr(c.lastVisit).split('-').reverse().join('.') : '',
         c.topMaster || '', clientSourceOf(c), (dayClose.clientSource && dayClose.clientSource[String(c.id)]) ? 'да' : '', newKeys.has(String(c.id)) ? 'да' : '',
         ct ? dmyStr(ct.doneAt) : '', ct ? (ct.comment || '') : '']);
     }
@@ -2317,6 +2334,8 @@
     renderClientTasks();
     const contacts = clientContactMap();
     const rows = filteredClients();
+    const stSel = document.getElementById('statusClients'), sc = filteredClients.counts || {};
+    stSel.innerHTML = '<option value="">Все статусы</option>' + CLIENT_STATUSES.map(x => '<option value="' + x + '"' + (state.clientStatus === x ? ' selected' : '') + '>' + x + ' (' + (sc[x] || 0) + ')</option>').join('');
     const body = document.getElementById('clientsBody');
     const empty = document.getElementById('clientsEmpty');
     document.getElementById('clientsCount').textContent = rows.length + ' клиентов';
@@ -2326,6 +2345,7 @@
       '<tr>' +
       '<td class="client-cell"><b>'+esc(c.name || 'Без имени')+'</b><span>'+esc(c.phone||'')+'</span></td>' +
       '<td>'+c.visits+'</td>' +
+      '<td>'+(c.status ? '<span class="pill '+({'Постоянные':'good','Первичные':'info','Вторичные':'plain','Спящие':'warn'}[c.status])+'">'+c.status+'</span>' : '—')+'</td>' +
       '<td>'+(c.lastVisit ? esc(fmtDate(c.lastVisit)) : '—')+'</td>' +
       '<td>'+esc(c.topMaster||'—')+'</td>' +
       '<td>'+clientSourceCell(c)+'</td>' +
@@ -7813,6 +7833,7 @@
     document.getElementById('dateTo').value = '';
     renderBookings();
   });
+  document.getElementById('statusClients').addEventListener('change', e => { state.clientStatus = e.target.value; renderClients(); });
   document.getElementById('searchClients').addEventListener('input', e => { state.clientSearch = e.target.value; renderClients(); });
   document.getElementById('sortClients').addEventListener('change', e => { state.clientSort = e.target.value; renderClients(); });
 
