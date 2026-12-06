@@ -807,7 +807,8 @@
   .mp-top h1{font-size:28px;}
   .mp-sub{color:var(--muted); font-size:15px;}
   .mp-actions{display:flex; gap:8px;}
-  .mp-tiles{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin-bottom:18px;}
+  .mp-tiles{display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin-bottom:18px;}
+  .mp-tile .sub{font-size:12px; color:var(--muted);}
   .mp-tile{background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:14px 16px; box-shadow:var(--shadow); display:flex; flex-direction:column; gap:4px;}
   .mp-tile .label{font-size:12.5px; color:var(--muted);}
   .mp-tile .value{font-family:'Fraunces',serif; font-size:24px; font-weight:600; font-variant-numeric:tabular-nums; white-space:nowrap;}
@@ -851,7 +852,7 @@
   .mp-empty{background:var(--surface); border:1px dashed var(--border); border-radius:14px; padding:28px 18px; text-align:center; color:var(--muted);}
   .mp-foot{color:var(--muted); font-size:12.5px; text-align:center; margin-top:18px;}
   @media (max-width:600px){
-    .mp-tiles{grid-template-columns:1fr 1fr;} .mp-tiles .mp-tile:first-child{grid-column:1 / -1;}
+    .mp-tiles{grid-template-columns:1fr 1fr;} .mp-tiles .mp-tile:first-child, .mp-tiles .mp-tile.ret{grid-column:1 / -1;}
     .mp-visits thead{display:none;}
     .mp-visits, .mp-visits tbody, .mp-visits tr{display:block; width:100%; min-width:0;}
     .mp-visits tr{padding:10px 16px; border-top:1px solid var(--border);}
@@ -1509,7 +1510,7 @@
 
     <div class="panel" id="returnPanel" style="margin-bottom:22px;">
       <div class="grid-head">
-        <div class="panel-heading">Возвращаемость клиентов по мастерам <span class="cd-status-note" title="Статусы считаются на сегодняшний день по всем записям (без учёта выбранного периода). Мастер — основной мастер клиента. % возвращений = (Вторичные + Постоянные) / Всего.">на сегодня</span></div>
+        <div class="panel-heading">Возвращаемость клиентов по мастерам <span class="cd-status-note" title="Статусы считаются на сегодняшний день по всем записям (без учёта выбранного периода). Только активные мастера; мастера с одним кабинетом объединены в одну строку. Мастер — основной мастер клиента. % возвращений = (Вторичные + Постоянные) / Всего.">на сегодня · активные мастера</span></div>
         <div class="analytics-controls grid-tools">
           <button type="button" class="refresh-btn" id="returnDownload">Скачать (Excel)</button>
         </div>
@@ -3199,17 +3200,41 @@
   }
   let returnRows = [];
   const fmtPct = v => v.toFixed(2).replace('.', ',') + '%';
-  function buildReturnRows(){
-    const by = new Map();
+  // Мастера с одним паролем кабинета — один человек: для возвращаемости это одна строка (пароли берём из state.botStatus).
+  function masterGroupMap(){
+    const st = state.botStatus, byPw = new Map(), map = new Map();
+    const pwOf = n => (st instanceof Map && (st.get(botKey(n)) || {}).password) || null;
+    for(const m of state.masters){
+      const pw = pwOf(m.name);
+      let g = pw ? byPw.get(pw) : null;
+      if(!g){ g = { key: 'm:' + botKey(m.name), names: [], active: false }; if(pw) byPw.set(pw, g); }
+      g.names.push(m.name); if(m.active !== false) g.active = true;
+      map.set(botKey(m.name), g);
+    }
+    map.forEach(g => { if(!g.label){ g.names.sort((a, b) => a.localeCompare(b, 'ru')); g.label = g.names.join(' + '); } });
+    return map;
+  }
+  // Статусы клиентов по группам мастеров (основной мастер клиента — тот, к кому он ходит чаще всего, с объединением мастеров одного кабинета).
+  function returnStatsByGroup(){
+    const gmap = masterGroupMap(), stats = new Map();
     for(const c of buildClients()){
       const st = clientStatusOf(c); if(!st) continue;
-      const m = c.topMaster || 'Без мастера';
-      if(!by.has(m)) by.set(m, { master: m, 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0 });
-      by.get(m)[st]++;
+      const cnt = new Map();
+      for(const name in c.masters){ const g = gmap.get(botKey(name)); if(g) cnt.set(g, (cnt.get(g) || 0) + c.masters[name]); }
+      let top = null, best = 0;
+      cnt.forEach((n, g) => { if(n > best){ best = n; top = g; } });
+      if(!top) continue;
+      if(!stats.has(top.key)) stats.set(top.key, { group: top, master: top.label, 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0 });
+      stats.get(top.key)[st]++;
     }
-    const rows = Array.from(by.values()).map(r => Object.assign(r, { total: r['Вторичные'] + r['Первичные'] + r['Постоянные'] + r['Спящие'] }));
     const pct = r => r.total ? (r['Вторичные'] + r['Постоянные']) / r.total * 100 : 0;
-    rows.forEach(r => r.pct = pct(r));
+    stats.forEach(r => { r.total = r['Вторичные'] + r['Первичные'] + r['Постоянные'] + r['Спящие']; r.back = r['Вторичные'] + r['Постоянные']; r.pct = pct(r); });
+    return { stats, gmap, pct };
+  }
+  function buildReturnRows(){
+    const { stats, pct } = returnStatsByGroup();
+    // только активные мастера (кабинет считается активным, если активен хотя бы один из его мастеров)
+    const rows = Array.from(stats.values()).filter(r => r.group.active);
     rows.sort((a, b) => a.pct - b.pct || b.total - a.total || a.master.localeCompare(b.master, 'ru'));
     const tot = { master: 'ВСЕГО', 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0, total: 0, isTotal: true };
     rows.forEach(r => { for(const k of CLIENT_STATUSES) tot[k] += r[k]; tot.total += r.total; });
@@ -6195,13 +6220,14 @@
     const onIds = dayClose.staff.shifts[date] || [];
     const staff = dayClose.staff.members.filter(m => onIds.indexOf(m.id) >= 0).sort((a, b) => a.name.localeCompare(b.name, 'ru')).map(m => ({ name: m.name, role: m.role }));
     const byMaster = buildDayMasterBlocks(date), out = [];
+    const rs = returnStatsByGroup();   // возвращаемость клиентов мастера (с учётом общего кабинета) на момент публикации
     Array.from(byMaster.keys()).sort((a, b) => a.localeCompare(b, 'ru')).forEach(name => {
       const m = byMaster.get(name);
       out.push({ master: name, day: date, pay: Math.round(m.pay), snapshot: {
         rate: Math.round(masterRate(name) * 100), visits: m.visits, count: m.count,
         revenue: Math.round(m.revenue), cons: Math.round(m.cons), share: Math.round(m.share),
         fine: Math.round(m.fine), fineReasons: m.reasons, tip: Math.round(m.tip), prodComm: Math.round(m.prodComm), pay: Math.round(m.pay),
-        salonNew, staff,
+        salonNew, staff, ret: (() => { const g = rs.gmap.get(botKey(name)), r = g && rs.stats.get(g.key); return r ? { pct: Math.round(r.pct * 100) / 100, back: r.back, total: r.total } : null; })(),
       } });
     });
     return out;
@@ -8524,6 +8550,13 @@
     }
     renderMasterPortal();
   }
+  // Возвращаемость клиентов: берём из последнего опубликованного дня (CRM кладёт её в снимок при каждой публикации)
+  function mpReturnTile(){
+    const withRet = mp.days.filter(d => d.published && d.snapshot && d.snapshot.ret).sort((a, b) => b.day.localeCompare(a.day));
+    if(!withRet.length) return '';
+    const r = withRet[0].snapshot.ret;
+    return '<div class="mp-tile ret" title="Доля ваших клиентов, которые вернулись хотя бы раз: (вторичные + постоянные) / все клиенты. Данные на ' + esc(mpDayLabel(withRet[0].day)) + '."><span class="label">Возвращаемость клиентов</span><span class="value">' + fmtPct(Number(r.pct) || 0) + '</span><span class="sub">вернулись ' + (r.back || 0) + ' из ' + (r.total || 0) + '</span></div>';
+  }
   function renderMasterPortal(){
     document.getElementById('mpName').textContent = mp.name;
     const now = new Date();
@@ -8553,7 +8586,7 @@
     document.getElementById('mpTiles').innerHTML =
       '<div class="mp-tile accent"><span class="label">К выплате за ' + (rangeMode ? 'период' : 'месяц') + '</span><span class="value">' + fmtTenge(total) + '</span></div>' +
       '<div class="mp-tile"><span class="label">Подтверждено дней</span><span class="value">' + okN + ' из ' + pub.length + '</span></div>' +
-      '<div class="mp-tile' + (needN ? ' warn' : '') + '"><span class="label">Ждут подтверждения</span><span class="value">' + needN + '</span></div>';
+      '<div class="mp-tile' + (needN ? ' warn' : '') + '"><span class="label">Ждут подтверждения</span><span class="value">' + needN + '</span></div>' + mpReturnTile();
     document.getElementById('mpDays').innerHTML = days.length ? days.map(mpDayHtml).join('') :
       (mp.days.length
         ? '<div class="mp-empty"><b>' + (rangeMode ? 'За этот период' : 'В этом месяце') + ' опубликованных дней нет</b><br>' + (rangeMode ? 'Измените даты выше — дни есть в других периодах.' : 'Переключите месяц стрелками выше — дни есть в других месяцах.') + '</div>'
