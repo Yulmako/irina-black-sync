@@ -207,6 +207,9 @@
   .cl-src{padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--muted); font:inherit; font-size:12.5px; max-width:170px; cursor:pointer;}
   .cl-src.set{color:var(--ink); font-weight:600;}
   .cl-src:focus{outline:none; border-color:var(--accent);}
+  .cd-ct-box{margin:0 16px 12px; border:1px solid var(--border); border-radius:12px; background:var(--surface-2);}
+  .cd-ct-box .ct-item:first-of-type{border-top:none;}
+  .cd-ct-head{padding:11px 18px 4px; font-size:13px; font-weight:600; color:var(--ink);}
   .ct-done-box{border-top:1px solid var(--border); padding:10px 18px;}
   .ct-done-box summary{cursor:pointer; color:var(--muted); font-size:13px;}
   .ct-done-row{padding:8px 0; border-top:1px dashed var(--border); font-size:13px;}
@@ -1442,6 +1445,7 @@
       <div class="stat"><span class="label">ЗП мастеров</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЧП салона</span><span class="value">—</span></div>
       <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
+      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость</span><span class="value" id="analyticsReturnRate">—</span></div>
     </div>
 
     <div class="analytics-split viz-root">
@@ -1501,6 +1505,22 @@
         </table>
       </div>
       <div class="empty" id="analyticsEmpty" hidden><b>Нет данных за этот период</b>Попробуйте выбрать другой диапазон.</div>
+    </div>
+
+    <div class="panel" id="returnPanel" style="margin-bottom:22px;">
+      <div class="grid-head">
+        <div class="panel-heading">Возвращаемость клиентов по мастерам <span class="cd-status-note" title="Статусы считаются на сегодняшний день по всем записям (без учёта выбранного периода). Мастер — основной мастер клиента. % возвращений = (Вторичные + Постоянные) / Всего.">на сегодня</span></div>
+        <div class="analytics-controls grid-tools">
+          <button type="button" class="refresh-btn" id="returnDownload">Скачать (Excel)</button>
+        </div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>Основной мастер</th><th>Вторичные</th><th>Первичные</th><th>Постоянные</th><th>Спящие</th><th>Всего</th><th>% возвращений</th></tr></thead>
+          <tbody id="returnBody"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="returnEmpty" hidden><b>Пока нет данных по клиентам</b>Таблица заполнится по мере появления записей.</div>
     </div>
 
     <div class="panel" id="newClientsPanel" style="margin-bottom:22px;">
@@ -1736,6 +1756,7 @@
           <button type="button" class="cd-save-btn" id="cdActSave">Добавить</button>
           <button type="button" class="am-cancel" id="cdActCancel">Отмена</button>
         </div>
+        <div id="cdClientTasks" class="cd-ct-box" hidden></div>
         <div class="cd-act-summary" id="cdActSummary"></div>
         <div class="table-scroll">
           <table>
@@ -2418,20 +2439,7 @@
     document.getElementById('clientTasksEmpty').hidden = open.length > 0;
     const sig = open.map(t => t.id + '|' + t.name + '|' + t.phone).join('~') + '#' + today;
     if(list.dataset.sig !== sig){ list.dataset.sig = sig;
-    list.innerHTML = open.map(t => {
-      const late = daysBetweenStr(t.due, today);
-      const meta = t.type === 'new'
-        ? 'Первый визит ' + dmyStr(t.ref) + ' · позвонить новому клиенту'
-        : 'Последний визит ' + dmyStr(t.ref) + ' (' + daysBetweenStr(t.ref, today) + ' дн. назад) · позвонить, не приходит больше 30 дней';
-      const draft = ctDraft[t.id] || '';
-      return '<div class="ct-item" data-key="' + esc(t.id) + '">' +
-        '<div class="ct-info"><div class="ct-head"><b>' + esc(t.name) + '</b>' +
-        (t.phone ? '<a href="tel:' + esc(t.phone.replace(/[^\d+]/g, '')) + '">' + esc(t.phone) + '</a>' : '') +
-        '<span class="pill ' + (t.type === 'new' ? 'info' : 'warn') + '">' + (t.type === 'new' ? 'Новый клиент' : 'Давно не были') + '</span></div>' +
-        '<div class="ct-meta' + (late > 0 ? ' late' : '') + '">' + esc(meta) + (late > 0 ? ' · просрочено на ' + late + ' дн.' : '') + '</div></div>' +
-        '<div class="ct-act"><input type="text" class="ct-comment" maxlength="300" placeholder="Комментарий: о чём договорились (обязательно)" value="' + esc(draft) + '">' +
-        '<button type="button" class="mini-action-btn ct-done"' + (draft.trim() ? '' : ' disabled') + '>Выполнено</button></div></div>';
-    }).join(''); }
+    list.innerHTML = open.map(t => ctItemHtml(t, today)).join(''); }
     const done = Object.keys(dayClose.clientTasks).map(id => Object.assign({ id }, dayClose.clientTasks[id])).sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)));
     const box = document.getElementById('clientTasksDone');
     box.hidden = !done.length;
@@ -2445,24 +2453,65 @@
     else { tab.classList.remove('alert'); tab.removeAttribute('title'); tab.removeAttribute('aria-label'); const n = buildClients().length; tab.textContent = n ? '(' + n + ')' : ''; }
     setNavAlert('clients', open.length, tip);
   }
-  document.getElementById('clientTasksPanel').addEventListener('input', e => {
+  function ctItemHtml(t, today){
+    const late = daysBetweenStr(t.due, today);
+    const meta = t.type === 'new'
+      ? 'Первый визит ' + dmyStr(t.ref) + ' · позвонить новому клиенту'
+      : 'Последний визит ' + dmyStr(t.ref) + ' (' + daysBetweenStr(t.ref, today) + ' дн. назад) · позвонить, не приходит больше 30 дней';
+    const draft = ctDraft[t.id] || '';
+    return '<div class="ct-item" data-key="' + esc(t.id) + '">' +
+      '<div class="ct-info"><div class="ct-head"><b>' + esc(t.name) + '</b>' +
+      (t.phone ? '<a href="tel:' + esc(t.phone.replace(/[^\d+]/g, '')) + '">' + esc(t.phone) + '</a>' : '') +
+      '<span class="pill ' + (t.type === 'new' ? 'info' : 'warn') + '">' + (t.type === 'new' ? 'Новый клиент' : 'Давно не были') + '</span></div>' +
+      '<div class="ct-meta' + (late > 0 ? ' late' : '') + '">' + esc(meta) + (late > 0 ? ' · просрочено на ' + late + ' дн.' : '') + '</div></div>' +
+      '<div class="ct-act"><input type="text" class="ct-comment" maxlength="300" placeholder="Комментарий: о чём договорились (обязательно)" value="' + esc(draft) + '">' +
+      '<button type="button" class="mini-action-btn ct-done"' + (draft.trim() ? '' : ' disabled') + '>Выполнено</button></div></div>';
+  }
+  // срок задачи: «новый клиент» — на следующий день после визита; «давно не были» — на 31-й день после последнего визита
+  const clientTaskDue = t => t.due || (t.type === 'new' ? addDaysStr(t.ref, 1) : addDaysStr(t.ref, CLIENT_LAPSE_DAYS + 1));
+  // Задачи на выбранный день для «Закрытия дня»: на сегодня — все открытые (в т.ч. просроченные) и закрытые сегодня;
+  // на другой день — те, у кого срок в этот день, и закрытые в этот день.
+  function clientTasksForDate(date){
+    const today = todayStr(), out = [];
+    if(!date || date > today) return out;
+    for(const t of buildClientTasks()) if(date === today ? true : clientTaskDue(t) === date) out.push(Object.assign({ open: true }, t));
+    for(const id in dayClose.clientTasks){
+      const t = dayClose.clientTasks[id];
+      if(clientTaskDue(t) === date || String(t.doneAt).slice(0, 10) === date) out.push(Object.assign({ id, open: false }, t));
+    }
+    return out;
+  }
+  function renderCdClientTasks(){
+    const box = document.getElementById('cdClientTasks'); if(!box) return;
+    const date = document.getElementById('closeDayDate').value;
+    const open = clientTasksForDate(date).filter(t => t.open), today = todayStr();
+    const sig = date + '#' + open.map(t => t.id + '|' + t.name + '|' + t.phone).join('~');
+    box.hidden = !open.length;
+    if(box.dataset.sig === sig) return;
+    box.dataset.sig = sig;
+    box.innerHTML = open.length ? '<div class="cd-ct-head">Задачи по клиентам · позвонить <span class="ct-badge">' + open.length + '</span></div>' + open.map(t => ctItemHtml(t, today)).join('') : '';
+  }
+  function completeClientTask(key, comment){
+    const t = buildClientTasks().find(x => x.id === key); if(!t) return false;
+    dayClose.clientTasks[key] = { type: t.type, clientKey: t.clientKey, name: t.name, phone: t.phone, ref: t.ref, due: t.due, comment, doneAt: new Date().toISOString() };
+    delete ctDraft[key];
+    scheduleSave('day_close');
+    renderClients(); renderDayStaff(); renderAnalytics();
+    return true;
+  }
+  function onCtInput(e){
     if(!e.target.classList.contains('ct-comment')) return;
     const item = e.target.closest('.ct-item'); ctDraft[item.dataset.key] = e.target.value;
     item.querySelector('.ct-done').disabled = !e.target.value.trim();
-  });
+  }
+  function onCtClick(e){
+    const done = e.target.closest('.ct-done'); if(!done) return;
+    const item = done.closest('.ct-item'), key = item.dataset.key, comment = item.querySelector('.ct-comment').value.trim();
+    if(!comment){ item.querySelector('.ct-comment').focus(); return; }
+    completeClientTask(key, comment);
+  }
+  ['clientTasksPanel', 'cdClientTasks'].forEach(id => { const el = document.getElementById(id); el.addEventListener('input', onCtInput); el.addEventListener('click', onCtClick); });
   document.getElementById('clientTasksPanel').addEventListener('click', async e => {
-    const done = e.target.closest('.ct-done');
-    if(done){
-      const item = done.closest('.ct-item'), key = item.dataset.key, comment = item.querySelector('.ct-comment').value.trim();
-      if(!comment){ item.querySelector('.ct-comment').focus(); return; }
-      const t = buildClientTasks().find(x => x.id === key); if(!t) return;
-      dayClose.clientTasks[key] = { type: t.type, clientKey: t.clientKey, name: t.name, phone: t.phone, ref: t.ref, comment, doneAt: new Date().toISOString() };
-      delete ctDraft[key];
-      scheduleSave('day_close');
-      renderClients();
-      if(state.tab === 'analytics' || document.getElementById('newClientsBody')) renderAnalytics();
-      return;
-    }
     if(e.target.closest('#clientTasksPast')){
       const all = buildClientTasks('2000-01-01'), now = buildClientTasks();
       const extra = all.length - now.length;
@@ -3148,6 +3197,42 @@
         master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id), call, comment, called: !!task };
     });
   }
+  let returnRows = [];
+  const fmtPct = v => v.toFixed(2).replace('.', ',') + '%';
+  function buildReturnRows(){
+    const by = new Map();
+    for(const c of buildClients()){
+      const st = clientStatusOf(c); if(!st) continue;
+      const m = c.topMaster || 'Без мастера';
+      if(!by.has(m)) by.set(m, { master: m, 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0 });
+      by.get(m)[st]++;
+    }
+    const rows = Array.from(by.values()).map(r => Object.assign(r, { total: r['Вторичные'] + r['Первичные'] + r['Постоянные'] + r['Спящие'] }));
+    const pct = r => r.total ? (r['Вторичные'] + r['Постоянные']) / r.total * 100 : 0;
+    rows.forEach(r => r.pct = pct(r));
+    rows.sort((a, b) => a.pct - b.pct || b.total - a.total || a.master.localeCompare(b.master, 'ru'));
+    const tot = { master: 'ВСЕГО', 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0, total: 0, isTotal: true };
+    rows.forEach(r => { for(const k of CLIENT_STATUSES) tot[k] += r[k]; tot.total += r.total; });
+    tot.pct = pct(tot);
+    return { rows, tot };
+  }
+  function renderReturnTable(){
+    const { rows, tot } = buildReturnRows(); returnRows = rows.concat(rows.length ? [tot] : []);
+    const el = document.getElementById('analyticsReturnRate');
+    if(el) el.textContent = rows.length ? fmtPct(tot.pct) : '—';
+    const body = document.getElementById('returnBody'); if(!body) return;
+    document.getElementById('returnEmpty').hidden = rows.length > 0;
+    const cell = n => n ? n : '<span class="cd-status-note">—</span>';
+    body.innerHTML = returnRows.map(r => '<tr' + (r.isTotal ? ' style="font-weight:700;"' : '') + '><td>' + esc(r.master) + '</td>' +
+      ['Вторичные', 'Первичные', 'Постоянные', 'Спящие'].map(k => '<td>' + cell(r[k]) + '</td>').join('') +
+      '<td>' + r.total + '</td><td>' + fmtPct(r.pct) + '</td></tr>').join('');
+  }
+  document.getElementById('returnDownload').addEventListener('click', () => {
+    const order = ['Вторичные', 'Первичные', 'Постоянные', 'Спящие'];
+    const rows = [['Основной мастер'].concat(order, ['Всего', '% возвращений'])]
+      .concat(returnRows.map(r => [r.master].concat(order.map(k => r[k] || ''), [r.total, fmtPct(r.pct)])));
+    downloadXlsxReport('vozvrashchaemost-' + todayStr() + '.xlsx', 'Возвращаемость', rows);
+  });
   function renderNewClients(from, to){
     newClientRows = newClientsInPeriod(from, to);
     const el = document.getElementById('analyticsNewClients');
@@ -3236,6 +3321,7 @@
     tiles[4].textContent = fmt(totalSalary);
     tiles[5].textContent = fmt(totalNet);
     renderNewClients(from, to);
+    renderReturnTable();
 
     // ---- Популярные услуги: total count per service category, like the
     // top section of the «Услуги Август» sheet ----
@@ -7323,11 +7409,20 @@
     }
 
     // активность
-    const acts = (dayClose.staff.activity[date] || []).slice().sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    const acts = (dayClose.staff.activity[date] || []).slice();
+    // выполненные задачи по клиентам показываются здесь же (виртуальные строки, хранятся в «Клиенты → Задачи администратора»)
+    for(const t of clientTasksForDate(date)){
+      if(t.open || String(t.doneAt).slice(0, 10) !== date) continue;
+      const d = new Date(t.doneAt);
+      acts.push({ id: 'ct:' + t.id, ct: true, time: String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'), type: 'Обзвон клиентов',
+        text: t.name + (t.phone ? ' ' + t.phone : '') + ' · ' + (t.type === 'new' ? 'новый клиент' : 'давно не были') + ' — ' + (t.comment || ''), qty: 1, who: '' });
+    }
+    acts.sort((a, b) => (a.time || '').localeCompare(b.time || ''));
+    renderCdClientTasks();
     document.getElementById('cdActBody').innerHTML = acts.map(a =>
       '<tr><td>'+esc(a.time || '')+'</td><td><b>'+esc(a.type)+'</b></td><td>'+esc(a.text || '')+'</td><td class="num">'+(a.qty ? a.qty : '')+'</td><td>'+esc(a.who || '')+'</td>' +
-      '<td><button type="button" class="cd-act-del" data-id="'+a.id+'" title="Удалить запись" aria-label="Удалить запись">×</button></td></tr>').join('');
-    document.getElementById('cdActEmpty').hidden = acts.length > 0;
+      '<td>'+(a.ct ? '<span class="cd-status-note" title="Задача по клиенту: изменить можно во вкладке «Клиенты»">задача</span>' : '<button type="button" class="cd-act-del" data-id="'+a.id+'" title="Удалить запись" aria-label="Удалить запись">×</button>')+'</td></tr>').join('');
+    document.getElementById('cdActEmpty').hidden = acts.length > 0 || !document.getElementById('cdClientTasks').hidden;
     const sums = {};
     acts.forEach(a => { if(a.qty) sums[a.type] = (sums[a.type] || 0) + Number(a.qty); });
     document.getElementById('cdActSummary').innerHTML = Object.keys(sums).map(t => '<span class="cd-act-pill">'+esc(t)+': '+sums[t]+'</span>').join('');
