@@ -2654,6 +2654,7 @@
     }catch(e){ state.botStatus = null; }
     if(state.tab === 'masters' && !state.botEditing) renderMasters();
     try{ if(state.pnlUnlocked) renderPayroll(); }catch(e){}
+    try{ renderReturnTable(); }catch(e){}
   }
   async function saveBotPassword(name, pw){
     try{
@@ -3241,7 +3242,10 @@
     tot.pct = pct(tot);
     return { rows, tot };
   }
+  let retBotAsked = false;
   function renderReturnTable(){
+    // пароли кабинетов (по ним объединяются мастера) грузятся отдельно — запросим, если ещё не загружены
+    if(state.botStatus === undefined && !retBotAsked && currentPassword){ retBotAsked = true; loadBotStatus(); }
     const { rows, tot } = buildReturnRows(); returnRows = rows.concat(rows.length ? [tot] : []);
     const el = document.getElementById('analyticsReturnRate');
     if(el) el.textContent = rows.length ? fmtPct(tot.pct) : '—';
@@ -6238,6 +6242,7 @@
     pubBusy = true;
     renderPubControls(date, true);
     try{
+      if(state.botStatus === undefined) await loadBotStatus();   // чтобы возвращаемость учла общие кабинеты
       const items = buildMasterSnapshots(date);
       if(!items.length){
         const cleared = await pruneMasterDay(date, []);
@@ -6306,7 +6311,28 @@
   function autoPublishBackfill(){
     if(autoPubDone || !currentPassword) return;
     autoPubDone = true;
-    if(unpublishedClosedDays().length) publishClosedDays(false, true);
+    Promise.resolve(unpublishedClosedDays().length ? publishClosedDays(false, true) : null).then(refreshReturnInCabinets);
+  }
+  // Возвращаемость клиентов лежит в опубликованном снимке дня, поэтому она обновляется только при публикации.
+  // Раз за вход администратора тихо переопубликовываем каждому мастеру его последний опубликованный день — чтобы в кабинете была свежая цифра.
+  let retRefreshDone = false;
+  async function refreshReturnInCabinets(){
+    if(retRefreshDone || !currentPassword) return;
+    retRefreshDone = true;
+    try{
+      if(state.botStatus === undefined) await loadBotStatus();
+      const latest = new Map();
+      for(const d of Object.keys(dayClose.masterPub).sort()){
+        if(!dayClose.closed[d] || FROZEN_DATES.has(d)) continue;
+        for(const m of (dayClose.masterPub[d].to || [])) latest.set(m, d);
+      }
+      const byDate = new Map();
+      latest.forEach((d, m) => { if(!byDate.has(d)) byDate.set(d, new Set()); byDate.get(d).add(m); });
+      for(const [d, ms] of byDate){
+        const items = buildMasterSnapshots(d).filter(x => ms.has(x.master));
+        if(items.length) await sbRpc('publish_master_days', { p_items: items });
+      }
+    }catch(e){}
   }
   function renderPubControls(date, closed){
     const btn = document.getElementById('closeDayPublish'), note = document.getElementById('closeDayPubNote');
