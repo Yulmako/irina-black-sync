@@ -204,6 +204,9 @@
   .ct-act .ct-done:not(:disabled):hover{filter:brightness(1.08); background:var(--accent); color:var(--accent-ink);}
   .ct-act .ct-done:disabled{opacity:.5; cursor:not-allowed;}
   @media (max-width:720px){ .ct-act{flex-wrap:wrap;} .ct-act .ct-comment{flex:1 1 100%;} .ct-act .ct-done{flex:1 1 100%;} }
+  .cl-src{padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--muted); font:inherit; font-size:12.5px; max-width:170px; cursor:pointer;}
+  .cl-src.set{color:var(--ink); font-weight:600;}
+  .cl-src:focus{outline:none; border-color:var(--accent);}
   .ct-done-box{border-top:1px solid var(--border); padding:10px 18px;}
   .ct-done-box summary{cursor:pointer; color:var(--muted); font-size:13px;}
   .ct-done-row{padding:8px 0; border-top:1px dashed var(--border); font-size:13px;}
@@ -1209,10 +1212,11 @@
         </select>
         <div class="spacer"></div>
         <span class="result-count" id="clientsCount"></span>
+        <button type="button" class="refresh-btn" id="clientsDownload">Скачать отчёт (Excel)</button>
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Как клиент пришёл впервые: онлайн-запись или запись вручную в салоне">Источник</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
+          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Откуда пришёл клиент. По умолчанию определяется по первой записи (онлайн или вручную), можно выбрать другой вариант.">Источник</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
           <tbody id="clientsBody"></tbody>
         </table>
       </div>
@@ -2272,6 +2276,43 @@
     return list;
   }
 
+  const SOURCE_PRESETS = ['Онлайн-запись', 'Вручную', 'Instagram', '2ГИС', 'Рекомендация', 'Проходили мимо', 'Реклама'];
+  const clientAutoSource = c => c.firstAt ? (c.firstOnline ? 'Онлайн-запись' : 'Вручную') : '';
+  const clientSourceOf = c => (dayClose.clientSource && dayClose.clientSource[String(c.id)]) || clientAutoSource(c);
+  function clientSourceCell(c){
+    const key = String(c.id), cur = (dayClose.clientSource && dayClose.clientSource[key]) || '', auto = clientAutoSource(c);
+    const custom = Array.from(new Set(Object.values(dayClose.clientSource || {}))).filter(v => v && !SOURCE_PRESETS.includes(v));
+    const opts = ['<option value=""' + (cur ? '' : ' selected') + '>' + esc(auto ? 'Авто: ' + auto : 'Не указан') + '</option>']
+      .concat(SOURCE_PRESETS.concat(custom).map(v => '<option value="' + esc(v) + '"' + (cur === v ? ' selected' : '') + '>' + esc(v) + '</option>'))
+      .concat(['<option value="__other">Другое…</option>']);
+    return '<select class="cl-src' + (cur ? ' set' : '') + '" data-key="' + esc(key) + '" title="' + (c.onl != null ? 'Онлайн-записей: ' + c.onl + ' из ' + c.real : '') + '">' + opts.join('') + '</select>';
+  }
+  document.getElementById('clientsBody').addEventListener('change', e => {
+    const sel = e.target.closest('.cl-src'); if(!sel) return;
+    const key = sel.dataset.key; let v = sel.value;
+    if(v === '__other'){
+      v = (window.prompt('Источник клиента (например, «Яндекс», «Блогер Аня»):') || '').trim().slice(0, 40);
+      if(!v){ renderClients(); return; }
+    }
+    if(!dayClose.clientSource) dayClose.clientSource = {};
+    if(v) dayClose.clientSource[key] = v; else delete dayClose.clientSource[key];
+    scheduleSave('day_close');
+    renderClients();
+  });
+  document.getElementById('clientsDownload').addEventListener('click', () => {
+    const contacts = clientContactMap();
+    const list = filteredClients();
+    const rows = [['Клиент','Телефон','Визитов','Первый визит','Последний визит','Основной мастер','Источник','Источник задан вручную','Новый клиент','Последний звонок','Комментарий администратора']];
+    const newKeys = new Set(state.bookings.filter(b => isNewBooking(b) && b.status !== 'NOT_SERVED').map(b => String(clientKeyOf(b))));
+    for(const c of list){
+      const ct = contacts.get(String(c.id));
+      rows.push([c.name || 'Без имени', c.phone || '', c.visits, c.firstAt ? dayStr(c.firstAt) .split('-').reverse().join('.') : '', c.lastVisit ? dayStr(c.lastVisit).split('-').reverse().join('.') : '',
+        c.topMaster || '', clientSourceOf(c), (dayClose.clientSource && dayClose.clientSource[String(c.id)]) ? 'да' : '', newKeys.has(String(c.id)) ? 'да' : '',
+        ct ? dmyStr(ct.doneAt) : '', ct ? (ct.comment || '') : '']);
+    }
+    downloadXlsxReport('klienty-' + todayStr() + '.xlsx', 'Клиенты', rows);
+  });
+
   function renderClients(){
     renderClientTasks();
     const contacts = clientContactMap();
@@ -2287,7 +2328,7 @@
       '<td>'+c.visits+'</td>' +
       '<td>'+(c.lastVisit ? esc(fmtDate(c.lastVisit)) : '—')+'</td>' +
       '<td>'+esc(c.topMaster||'—')+'</td>' +
-      '<td>'+(c.firstAt ? '<span class="pill '+(c.firstOnline ? 'info' : 'plain')+'" title="Онлайн-записей: '+(c.onl||0)+' из '+c.real+'">'+(c.firstOnline ? 'Онлайн' : 'Вручную')+'</span>' : '—')+'</td>' +
+      '<td>'+clientSourceCell(c)+'</td>' +
       '<td>'+(contacts.get(String(c.id)) ? esc(dmyStr(contacts.get(String(c.id)).doneAt)) + '<div class="cd-status-note" title="'+esc(contacts.get(String(c.id)).comment || '')+'">'+esc((contacts.get(String(c.id)).comment || '').slice(0, 60))+'</div>' : '—')+'</td>' +
       '</tr>'
     )).join('');
@@ -2364,8 +2405,9 @@
         : 'Последний визит ' + dmyStr(t.ref) + ' (' + daysBetweenStr(t.ref, today) + ' дн. назад) · позвонить, не приходит больше 30 дней';
       const draft = ctDraft[t.id] || '';
       return '<div class="ct-item" data-key="' + esc(t.id) + '">' +
-        '<div class="ct-info"><div class="ct-head"><span class="pill ' + (t.type === 'new' ? 'info' : 'warn') + '">' + (t.type === 'new' ? 'Новый клиент' : 'Давно не были') + '</span>' +
-        '<b>' + esc(t.name) + '</b>' + (t.phone ? '<a href="tel:' + esc(t.phone.replace(/[^\d+]/g, '')) + '">' + esc(t.phone) + '</a>' : '') + '</div>' +
+        '<div class="ct-info"><div class="ct-head"><b>' + esc(t.name) + '</b>' +
+        (t.phone ? '<a href="tel:' + esc(t.phone.replace(/[^\d+]/g, '')) + '">' + esc(t.phone) + '</a>' : '') +
+        '<span class="pill ' + (t.type === 'new' ? 'info' : 'warn') + '">' + (t.type === 'new' ? 'Новый клиент' : 'Давно не были') + '</span></div>' +
         '<div class="ct-meta' + (late > 0 ? ' late' : '') + '">' + esc(meta) + (late > 0 ? ' · просрочено на ' + late + ' дн.' : '') + '</div></div>' +
         '<div class="ct-act"><input type="text" class="ct-comment" maxlength="300" placeholder="Комментарий: о чём договорились (обязательно)" value="' + esc(draft) + '">' +
         '<button type="button" class="mini-action-btn ct-done"' + (draft.trim() ? '' : ' disabled') + '>Выполнено</button></div></div>';
@@ -3849,6 +3891,7 @@
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
     priceManual: {}, // id записи → true: сумму правили руками, её больше не подменяет оплата zapis.kz
+    clientSource: {}, // ручной источник клиента: ключ клиента → текст (пусто = определяется автоматически)
     clientTasks: {},  // выполненные задачи администратора по клиентам: ключ задачи → { type, clientKey, name, phone, ref, comment, doneAt }
     tasksStart: '',   // с какой даты создаются задачи (чтобы в первый день не появилась вся история)
     priceAuto: {},   // id записи → сумма, подставленная автоматически из оплаты zapis.kz (если её не правили руками — обновляется)
@@ -7817,7 +7860,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, clientTasks: dayClose.clientTasks, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -7924,6 +7967,7 @@
     dayClose.priceAuto = dc.priceAuto || {};
     dayClose.priceManual = dc.priceManual || {};
     dayClose.clientTasks = dc.clientTasks || {};
+    dayClose.clientSource = dc.clientSource || {};
     if(dc.tasksStart) dayClose.tasksStart = dc.tasksStart;
     else if(!dayClose.tasksStart){ dayClose.tasksStart = todayStr(); setTimeout(() => scheduleSave('day_close'), 0); }
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
