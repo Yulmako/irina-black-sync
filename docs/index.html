@@ -196,7 +196,14 @@
   .ct-meta.late{color:var(--bad);}
   .ct-info a{color:inherit; text-decoration:none; border-bottom:1px dotted var(--muted);}
   .ct-act{flex:1 1 360px; display:flex; gap:8px; align-items:center;}
-  .ct-act .ct-comment{flex:1; min-width:0;}
+  .ct-act .ct-comment{flex:1; min-width:0; padding:9px 12px; border-radius:9px; border:1px solid var(--border); background:var(--surface); color:var(--ink); font:inherit; font-size:14px; transition:border-color .12s, box-shadow .12s;}
+  .ct-act .ct-comment::placeholder{color:var(--muted); opacity:.8;}
+  .ct-act .ct-comment:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft, rgba(184,134,154,.22));}
+  .ct-act .ct-done{padding:9px 16px; font-size:13px; border-radius:9px;}
+  .ct-act .ct-done:not(:disabled){background:var(--accent); border-color:var(--accent); color:var(--accent-ink);}
+  .ct-act .ct-done:not(:disabled):hover{filter:brightness(1.08); background:var(--accent); color:var(--accent-ink);}
+  .ct-act .ct-done:disabled{opacity:.5; cursor:not-allowed;}
+  @media (max-width:720px){ .ct-act{flex-wrap:wrap;} .ct-act .ct-comment{flex:1 1 100%;} .ct-act .ct-done{flex:1 1 100%;} }
   .ct-done-box{border-top:1px solid var(--border); padding:10px 18px;}
   .ct-done-box summary{cursor:pointer; color:var(--muted); font-size:13px;}
   .ct-done-row{padding:8px 0; border-top:1px dashed var(--border); font-size:13px;}
@@ -1205,7 +1212,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
+          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Как клиент пришёл впервые: онлайн-запись или запись вручную в салоне">Источник</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
           <tbody id="clientsBody"></tbody>
         </table>
       </div>
@@ -2244,6 +2251,7 @@
       if(!map.has(key)) map.set(key, { id:key, name:b.client_name, phone:b.client_phone, visits:0, lastVisit:null, masters:{} });
       const c = map.get(key);
       c.visits += 1;
+      if(!isImportedBooking(b)){ c.real = (c.real||0) + 1; if(b.online) c.onl = (c.onl||0) + 1; if(!c.firstAt || new Date(b.start) < new Date(c.firstAt)){ c.firstAt = b.start; c.firstOnline = !!b.online; } }
       if(!c.lastVisit || new Date(b.start) > new Date(c.lastVisit)){ c.lastVisit = b.start; c.name = b.client_name || c.name; c.phone = b.client_phone || c.phone; }
       c.masters[visitMaster(b)] = (c.masters[visitMaster(b)]||0) + 1;
     }
@@ -2279,6 +2287,7 @@
       '<td>'+c.visits+'</td>' +
       '<td>'+(c.lastVisit ? esc(fmtDate(c.lastVisit)) : '—')+'</td>' +
       '<td>'+esc(c.topMaster||'—')+'</td>' +
+      '<td>'+(c.firstAt ? '<span class="pill '+(c.firstOnline ? 'info' : 'plain')+'" title="Онлайн-записей: '+(c.onl||0)+' из '+c.real+'">'+(c.firstOnline ? 'Онлайн' : 'Вручную')+'</span>' : '—')+'</td>' +
       '<td>'+(contacts.get(String(c.id)) ? esc(dmyStr(contacts.get(String(c.id)).doneAt)) + '<div class="cd-status-note" title="'+esc(contacts.get(String(c.id)).comment || '')+'">'+esc((contacts.get(String(c.id)).comment || '').slice(0, 60))+'</div>' : '—')+'</td>' +
       '</tr>'
     )).join('');
