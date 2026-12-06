@@ -188,6 +188,20 @@
   .dot{width:6px; height:6px; border-radius:50%; background:currentColor; flex:none;}
 
   .empty{padding:48px 20px; text-align:center; color:var(--muted); font-size:14px;}
+  .ct-badge{display:inline-flex; align-items:center; justify-content:center; min-width:20px; height:20px; padding:0 7px; border-radius:999px; background:var(--bad); color:#fff; font-family:inherit; font-size:12px; font-weight:700; margin-left:6px; vertical-align:2px;}
+  .ct-item{display:flex; flex-wrap:wrap; align-items:center; gap:8px 14px; padding:12px 18px; border-top:1px solid var(--border);}
+  .ct-info{flex:1 1 320px; min-width:0; display:flex; flex-direction:column; gap:3px;}
+  .ct-head{display:flex; flex-wrap:wrap; align-items:center; gap:8px;}
+  .ct-meta{font-size:12.5px; color:var(--muted);}
+  .ct-meta.late{color:var(--bad);}
+  .ct-info a{color:inherit; text-decoration:none; border-bottom:1px dotted var(--muted);}
+  .ct-act{flex:1 1 360px; display:flex; gap:8px; align-items:center;}
+  .ct-act .ct-comment{flex:1; min-width:0;}
+  .ct-done-box{border-top:1px solid var(--border); padding:10px 18px;}
+  .ct-done-box summary{cursor:pointer; color:var(--muted); font-size:13px;}
+  .ct-done-row{padding:8px 0; border-top:1px dashed var(--border); font-size:13px;}
+  .ct-done-row:first-child{border-top:none;}
+  .ct-done-row span{color:var(--muted);}
   .empty b{display:block; color:var(--ink); font-family:'Fraunces',serif; font-size:18px; margin-bottom:6px; font-weight:600;}
   .empty.error b{color:var(--bad);}
 
@@ -1167,6 +1181,17 @@
   </div>
 
   <div id="view-clients" hidden>
+    <div class="panel" id="clientTasksPanel" style="margin-bottom:22px;">
+      <div class="grid-head">
+        <div class="panel-heading">Задачи администратора <span class="ct-badge" id="clientTasksBadge" hidden></span></div>
+        <div class="analytics-controls grid-tools">
+          <button type="button" class="refresh-btn" id="clientTasksPast" title="По умолчанию задачи появляются с даты запуска. Эта кнопка добавляет задачи и по прошлым клиентам.">Добавить задачи за прошлое</button>
+        </div>
+      </div>
+      <div id="clientTasksList"></div>
+      <div class="empty" id="clientTasksEmpty" hidden style="padding:28px 20px;"><b>Открытых задач нет</b>Задачи появляются сами: на следующий день после визита нового клиента и когда клиент не приходит больше 30 дней после последнего визита.</div>
+      <details class="ct-done-box" id="clientTasksDone" hidden><summary id="clientTasksDoneSummary">Выполненные</summary><div id="clientTasksDoneList"></div></details>
+    </div>
     <div class="panel">
       <div class="filters">
         <input type="search" id="searchClients" placeholder="Поиск клиента по имени или телефону…">
@@ -1180,7 +1205,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th></tr></thead>
+          <thead><tr><th>Клиент</th><th>Визитов</th><th>Последний визит</th><th>Основной мастер</th><th title="Дата последнего звонка администратора и комментарий (из задач)">Последний контакт</th></tr></thead>
           <tbody id="clientsBody"></tbody>
         </table>
       </div>
@@ -1475,7 +1500,7 @@
       </div>
       <div class="table-scroll">
         <table>
-          <thead><tr><th>Дата</th><th>Клиент</th><th>Телефон</th><th>Мастер</th><th>Услуги</th><th>Запись</th><th>Статус</th></tr></thead>
+          <thead><tr><th>Дата</th><th>Клиент</th><th>Телефон</th><th>Мастер</th><th>Услуги</th><th>Запись</th><th>Статус</th><th>Звонок</th><th>Комментарий администратора</th></tr></thead>
           <tbody id="newClientsBody"></tbody>
         </table>
       </div>
@@ -2240,6 +2265,8 @@
   }
 
   function renderClients(){
+    renderClientTasks();
+    const contacts = clientContactMap();
     const rows = filteredClients();
     const body = document.getElementById('clientsBody');
     const empty = document.getElementById('clientsEmpty');
@@ -2252,9 +2279,130 @@
       '<td>'+c.visits+'</td>' +
       '<td>'+(c.lastVisit ? esc(fmtDate(c.lastVisit)) : '—')+'</td>' +
       '<td>'+esc(c.topMaster||'—')+'</td>' +
+      '<td>'+(contacts.get(String(c.id)) ? esc(dmyStr(contacts.get(String(c.id)).doneAt)) + '<div class="cd-status-note" title="'+esc(contacts.get(String(c.id)).comment || '')+'">'+esc((contacts.get(String(c.id)).comment || '').slice(0, 60))+'</div>' : '—')+'</td>' +
       '</tr>'
     )).join('');
   }
+
+
+  // ---------------- Задачи администратора по клиентам ----------------
+  // 1) «Новый клиент»: на следующий день после первого визита с отметкой «новый» — позвонить.
+  // 2) «Давно не были»: больше 30 дней после последнего визита и нет будущей записи — позвонить.
+  // Открытые задачи не хранятся: они считаются по записям каждый раз. Хранятся только выполненные (с комментарием),
+  // поэтому задача висит, пока администратор не отметит её выполненной и не напишет комментарий.
+  const CLIENT_LAPSE_DAYS = 30;
+  const ctDraft = {};   // черновики комментариев (не теряются при перерисовке)
+  const clientKeyOf = b => { const k = b.client_id || b.client_phone || b.client_name; return k ? String(k) : null; };
+  const dmyStr = d => String(d).slice(0, 10).split('-').reverse().join('.');
+  function addDaysStr(dateStr, n){ const d = new Date(dateStr + 'T00:00:00'); d.setDate(d.getDate() + n); return toDateStr(d); }
+  function daysBetweenStr(a, b){ return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000); }
+  function buildClientTasks(startOverride){
+    const today = todayStr(), start = startOverride || dayClose.tasksStart || today, nowMs = Date.now();
+    const byClient = new Map();
+    for(const b of state.bookings){
+      if(isImportedBooking(b) || b.status === 'NOT_SERVED' || visitStatus(b.id) === 'cancelled') continue;
+      const k = clientKeyOf(b); if(!k) continue;
+      if(!byClient.has(k)) byClient.set(k, []);
+      byClient.get(k).push(b);
+    }
+    const open = [];
+    for(const [k, list] of byClient){
+      list.sort((a, b) => new Date(a.start) - new Date(b.start));
+      const last = list[list.length - 1];
+      const name = last.client_name || list.find(x => x.client_name) && list.find(x => x.client_name).client_name || 'Без имени';
+      const phone = [...list].reverse().map(x => x.client_phone).find(Boolean) || '';
+      const firstNew = list.find(x => isNewBooking(x));
+      if(firstNew){
+        const nd = dayStr(firstNew.start), id = 'new|' + k;
+        if(today > nd && nd >= start && !dayClose.clientTasks[id])
+          open.push({ id, type: 'new', clientKey: k, name, phone, ref: nd, due: addDaysStr(nd, 1) });
+      }
+      const past = list.filter(x => new Date(x.start).getTime() <= nowMs);
+      const hasFuture = list.some(x => new Date(x.start).getTime() > nowMs);
+      if(past.length && !hasFuture){
+        const ld = dayStr(past[past.length - 1].start), id = 'lapsed|' + k + '|' + ld;
+        if(daysBetweenStr(ld, today) > CLIENT_LAPSE_DAYS && addDaysStr(ld, CLIENT_LAPSE_DAYS + 1) >= start && !dayClose.clientTasks[id])
+          open.push({ id, type: 'lapsed', clientKey: k, name, phone, ref: ld, due: addDaysStr(ld, CLIENT_LAPSE_DAYS + 1) });
+      }
+    }
+    open.sort((a, b) => a.due.localeCompare(b.due) || a.name.localeCompare(b.name, 'ru'));
+    return open;
+  }
+  // последний контакт по клиенту (из выполненных задач)
+  function clientContactMap(){
+    const map = new Map();
+    for(const id in dayClose.clientTasks){
+      const t = dayClose.clientTasks[id];
+      const cur = map.get(t.clientKey);
+      if(!cur || String(t.doneAt) > String(cur.doneAt)) map.set(t.clientKey, t);
+    }
+    return map;
+  }
+  function renderClientTasks(){
+    const list = document.getElementById('clientTasksList');
+    if(!list) return;
+    const open = buildClientTasks();
+    const today = todayStr();
+    const badge = document.getElementById('clientTasksBadge');
+    badge.textContent = open.length; badge.hidden = !open.length;
+    document.getElementById('clientTasksEmpty').hidden = open.length > 0;
+    const sig = open.map(t => t.id + '|' + t.name + '|' + t.phone).join('~') + '#' + today;
+    if(list.dataset.sig !== sig){ list.dataset.sig = sig;
+    list.innerHTML = open.map(t => {
+      const late = daysBetweenStr(t.due, today);
+      const meta = t.type === 'new'
+        ? 'Первый визит ' + dmyStr(t.ref) + ' · позвонить новому клиенту'
+        : 'Последний визит ' + dmyStr(t.ref) + ' (' + daysBetweenStr(t.ref, today) + ' дн. назад) · позвонить, не приходит больше 30 дней';
+      const draft = ctDraft[t.id] || '';
+      return '<div class="ct-item" data-key="' + esc(t.id) + '">' +
+        '<div class="ct-info"><div class="ct-head"><span class="pill ' + (t.type === 'new' ? 'info' : 'warn') + '">' + (t.type === 'new' ? 'Новый клиент' : 'Давно не были') + '</span>' +
+        '<b>' + esc(t.name) + '</b>' + (t.phone ? '<a href="tel:' + esc(t.phone.replace(/[^\d+]/g, '')) + '">' + esc(t.phone) + '</a>' : '') + '</div>' +
+        '<div class="ct-meta' + (late > 0 ? ' late' : '') + '">' + esc(meta) + (late > 0 ? ' · просрочено на ' + late + ' дн.' : '') + '</div></div>' +
+        '<div class="ct-act"><input type="text" class="ct-comment" maxlength="300" placeholder="Комментарий: о чём договорились (обязательно)" value="' + esc(draft) + '">' +
+        '<button type="button" class="mini-action-btn ct-done"' + (draft.trim() ? '' : ' disabled') + '>Выполнено</button></div></div>';
+    }).join(''); }
+    const done = Object.keys(dayClose.clientTasks).map(id => Object.assign({ id }, dayClose.clientTasks[id])).sort((a, b) => String(b.doneAt).localeCompare(String(a.doneAt)));
+    const box = document.getElementById('clientTasksDone');
+    box.hidden = !done.length;
+    document.getElementById('clientTasksDoneSummary').textContent = 'Выполненные: ' + done.length + (done.length > 30 ? ' (последние 30)' : '');
+    document.getElementById('clientTasksDoneList').innerHTML = done.slice(0, 30).map(t =>
+      '<div class="ct-done-row"><b>' + esc(t.name) + '</b> <span>' + esc(t.phone || '') + ' · ' + (t.type === 'new' ? 'новый клиент' : 'давно не были') + ' · ' + esc(dmyStr(t.doneAt)) + '</span><div>' + esc(t.comment || '') + '</div></div>').join('');
+    // метка «!» на вкладке «Клиенты»
+    const tab = document.getElementById('tabCountClients');
+    const tip = 'Открытых задач по клиентам: ' + open.length + '. Откройте вкладку «Клиенты».';
+    if(open.length){ tab.textContent = '!'; tab.classList.add('alert'); tab.title = tip; tab.setAttribute('aria-label', tip); }
+    else { tab.classList.remove('alert'); tab.removeAttribute('title'); tab.removeAttribute('aria-label'); const n = buildClients().length; tab.textContent = n ? '(' + n + ')' : ''; }
+    setNavAlert('clients', open.length, tip);
+  }
+  document.getElementById('clientTasksPanel').addEventListener('input', e => {
+    if(!e.target.classList.contains('ct-comment')) return;
+    const item = e.target.closest('.ct-item'); ctDraft[item.dataset.key] = e.target.value;
+    item.querySelector('.ct-done').disabled = !e.target.value.trim();
+  });
+  document.getElementById('clientTasksPanel').addEventListener('click', async e => {
+    const done = e.target.closest('.ct-done');
+    if(done){
+      const item = done.closest('.ct-item'), key = item.dataset.key, comment = item.querySelector('.ct-comment').value.trim();
+      if(!comment){ item.querySelector('.ct-comment').focus(); return; }
+      const t = buildClientTasks().find(x => x.id === key); if(!t) return;
+      dayClose.clientTasks[key] = { type: t.type, clientKey: t.clientKey, name: t.name, phone: t.phone, ref: t.ref, comment, doneAt: new Date().toISOString() };
+      delete ctDraft[key];
+      scheduleSave('day_close');
+      renderClients();
+      if(state.tab === 'analytics' || document.getElementById('newClientsBody')) renderAnalytics();
+      return;
+    }
+    if(e.target.closest('#clientTasksPast')){
+      const all = buildClientTasks('2000-01-01'), now = buildClientTasks();
+      const extra = all.length - now.length;
+      if(extra <= 0){ showReportToast('Задач по прошлым клиентам нет.'); return; }
+      const ok = await showConfirmDialog('Добавить ' + extra + ' задач по прошлым клиентам (новые клиенты из прошлых дней и те, кто давно не приходил)? Их может быть много; убрать задачи можно только выполнив их.', { okText: 'Добавить' });
+      if(!ok) return;
+      dayClose.tasksStart = '2000-01-01';
+      scheduleSave('day_close');
+      renderClients();
+    }
+  });
 
   function renderAll(){ renderStats(); renderBookings(); renderClients(); }
 
@@ -2918,10 +3066,16 @@
       if(k && !byKey.has(String(k))) byKey.set(String(k), b);
     }
     const stLabel = id => ({ completed: 'Завершена', pending: 'Ожидает' }[visitStatus(id)] || 'Ожидает');
-    return Array.from(byKey.values()).map(b => ({
-      date: dayStr(b.start), time: timeStr(b.start), name: b.client_name || 'Без имени', phone: b.client_phone || '',
-      master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id),
-    }));
+    const today = todayStr(), start = dayClose.tasksStart || today;
+    return Array.from(byKey.values()).map(b => {
+      const key = clientKeyOf(b), d = dayStr(b.start), task = dayClose.clientTasks['new|' + key];
+      // активность по новому клиенту: звонок администратора из задач (Клиенты → Задачи администратора)
+      let call = '—', comment = '';
+      if(task){ call = 'Позвонили ' + dmyStr(task.doneAt); comment = task.comment || ''; }
+      else if(d >= start) call = today > d ? 'Ожидает звонка' : 'Звонок завтра';
+      return { key, date: d, time: timeStr(b.start), name: b.client_name || 'Без имени', phone: b.client_phone || '',
+        master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id), call, comment, called: !!task };
+    });
   }
   function renderNewClients(from, to){
     newClientRows = newClientsInPeriod(from, to);
@@ -2933,12 +3087,16 @@
     body.innerHTML = newClientRows.map(r =>
       '<tr><td>'+esc(r.date.split('-').reverse().join('.'))+' <span class="cd-status-note">'+esc(r.time)+'</span></td>' +
       '<td><b>'+esc(r.name)+'</b></td><td>'+esc(r.phone)+'</td><td>'+esc(r.master)+'</td><td>'+esc(r.services)+'</td>' +
-      '<td>'+(r.online ? 'Онлайн' : 'В салоне')+'</td><td>'+esc(r.status)+'</td></tr>').join('');
+      '<td>'+(r.online ? 'Онлайн' : 'В салоне')+'</td><td>'+esc(r.status)+'</td>' +
+      '<td>'+(r.called ? '<span class="pill good">'+esc(r.call)+'</span>' : (r.call === 'Ожидает звонка' ? '<span class="pill warn">'+esc(r.call)+'</span>' : esc(r.call)))+'</td>' +
+      '<td>'+esc(r.comment)+'</td></tr>').join('');
+    const hd = document.querySelector('#newClientsPanel .panel-heading');
+    if(hd) hd.textContent = 'Новые клиенты за период' + (newClientRows.length ? ' · обзвонено ' + newClientRows.filter(r => r.called).length + ' из ' + newClientRows.length : '');
   }
   document.getElementById('newClientsDownload').addEventListener('click', () => {
     const from = document.getElementById('analyticsFrom').value, to = document.getElementById('analyticsTo').value;
-    const rows = [['Дата','Время','Клиент','Телефон','Мастер','Услуги','Запись','Статус']]
-      .concat(newClientRows.map(r => [r.date.split('-').reverse().join('.'), r.time, r.name, r.phone, r.master, r.services, r.online ? 'Онлайн' : 'В салоне', r.status]));
+    const rows = [['Дата','Время','Клиент','Телефон','Мастер','Услуги','Запись','Статус','Звонок','Комментарий администратора']]
+      .concat(newClientRows.map(r => [r.date.split('-').reverse().join('.'), r.time, r.name, r.phone, r.master, r.services, r.online ? 'Онлайн' : 'В салоне', r.status, r.call, r.comment]));
     downloadXlsxReport('novye-klienty-' + from + '_' + to + '.xlsx', 'Новые клиенты', rows);
   });
   function renderAnalytics(){
@@ -3682,6 +3840,8 @@
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
     priceManual: {}, // id записи → true: сумму правили руками, её больше не подменяет оплата zapis.kz
+    clientTasks: {},  // выполненные задачи администратора по клиентам: ключ задачи → { type, clientKey, name, phone, ref, comment, doneAt }
+    tasksStart: '',   // с какой даты создаются задачи (чтобы в первый день не появилась вся история)
     priceAuto: {},   // id записи → сумма, подставленная автоматически из оплаты zapis.kz (если её не правили руками — обновляется)
     consumables: {},
     procurement: {},
@@ -7648,7 +7808,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, clientTasks: dayClose.clientTasks, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -7754,6 +7914,9 @@
     dayClose.prices = dc.prices || {};
     dayClose.priceAuto = dc.priceAuto || {};
     dayClose.priceManual = dc.priceManual || {};
+    dayClose.clientTasks = dc.clientTasks || {};
+    if(dc.tasksStart) dayClose.tasksStart = dc.tasksStart;
+    else if(!dayClose.tasksStart){ dayClose.tasksStart = todayStr(); setTimeout(() => scheduleSave('day_close'), 0); }
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
     dayClose.staffFines = dc.staffFines || {};
