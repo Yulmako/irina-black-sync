@@ -1754,12 +1754,15 @@
         <div class="add-master-row" id="cdActAddRow" hidden>
           <select id="cdActType" style="width:190px;"></select>
           <input type="text" id="cdActText" placeholder="Что сделано (например, напомнил о записи на завтра)" autocomplete="off" style="flex:1; min-width:220px;">
-          <input type="text" id="cdActClient" list="cdActClientList" placeholder="Клиент: имя или телефон (если запись о клиенте)" autocomplete="off" style="width:260px;">
-          <datalist id="cdActClientList"></datalist>
           <input type="number" id="cdActQty" placeholder="Кол-во" min="0" step="1" style="width:92px;">
           <select id="cdActWho" style="width:170px;"></select>
+          <button type="button" class="mini-action-btn" id="cdActClientToggle" title="Если запись относится к конкретному клиенту — выберите его; иначе оставьте как есть">+ Клиент</button>
           <button type="button" class="cd-save-btn" id="cdActSave">Добавить</button>
           <button type="button" class="am-cancel" id="cdActCancel">Отмена</button>
+        </div>
+        <div class="add-master-row" id="cdActClientRow" hidden style="padding-top:0;">
+          <input type="text" id="cdActClient" list="cdActClientList" placeholder="Клиент (необязательно): имя или телефон" autocomplete="off" style="flex:1; min-width:240px;">
+          <datalist id="cdActClientList"></datalist>
         </div>
         <div id="cdClientTasks" class="cd-ct-box" hidden></div>
         <div class="cd-act-summary" id="cdActSummary"></div>
@@ -2364,7 +2367,10 @@
     stSel.innerHTML = '<option value="">Все статусы</option>' + CLIENT_STATUSES.map(x => '<option value="' + x + '"' + (state.clientStatus === x ? ' selected' : '') + '>' + x + ' (' + (sc[x] || 0) + ')</option>').join('');
     const body = document.getElementById('clientsBody');
     const empty = document.getElementById('clientsEmpty');
-    document.getElementById('clientsCount').textContent = rows.length + ' клиентов';
+    let firstReal = ''; for(const b of state.bookings){ if(isImportedBooking(b)) continue; const d = dayStr(b.start); if(!firstReal || d < firstReal) firstReal = d; }
+    const cnt = document.getElementById('clientsCount');
+    cnt.textContent = rows.length + ' клиентов' + (firstReal ? ' · данные с ' + dmyStr(firstReal) : '');
+    cnt.title = 'Клиенты берутся из записей zapis.kz, загруженных в CRM. Более ранняя история (импорт из таблиц) без имён и телефонов, поэтому в список не входит.';
     if(!rows.length){ body.innerHTML = ''; empty.hidden = false; return; }
     empty.hidden = true;
     body.innerHTML = rows.map(c => (
@@ -7538,9 +7544,10 @@
   });
   document.getElementById('cdActAddToggle').addEventListener('click', () => {
     const row = document.getElementById('cdActAddRow'); row.hidden = !row.hidden;
+    if(row.hidden) cdActClientShow(false);
     if(!row.hidden) document.getElementById('cdActText').focus();
   });
-  document.getElementById('cdActCancel').addEventListener('click', () => { document.getElementById('cdActAddRow').hidden = true; });
+  document.getElementById('cdActCancel').addEventListener('click', () => { document.getElementById('cdActAddRow').hidden = true; cdActClientShow(false); });
   // Выбор клиента для записи активности: подсказки по имени и телефону
   let cdClientOpts = new Map();
   const cdClientLabel = c => (c.name || 'Без имени') + (c.phone ? ' · ' + c.phone : '');
@@ -7550,6 +7557,12 @@
     document.getElementById('cdActClientList').innerHTML = Array.from(cdClientOpts.keys()).sort((a, b) => a.localeCompare(b, 'ru')).map(l => '<option value="' + esc(l) + '"></option>').join('');
   }
   document.getElementById('cdActClient').addEventListener('focus', fillCdClientList);
+  function cdActClientShow(on){
+    document.getElementById('cdActClientRow').hidden = !on;
+    document.getElementById('cdActClientToggle').textContent = on ? '− Клиент' : '+ Клиент';
+    if(on) document.getElementById('cdActClient').focus(); else document.getElementById('cdActClient').value = '';
+  }
+  document.getElementById('cdActClientToggle').addEventListener('click', () => cdActClientShow(document.getElementById('cdActClientRow').hidden));
   function cdActSave(){
     const date = document.getElementById('closeDayDate').value; if(!date) return;
     const text = document.getElementById('cdActText').value.trim();
@@ -7570,7 +7583,7 @@
     list.push({ id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), time: String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'),
       type, text, qty, who: document.getElementById('cdActWho').value,
       clientKey: cl ? String(cl.id) : undefined, clientName: cl ? (cl.name || '') : undefined, clientPhone: cl ? (cl.phone || '') : undefined });
-    document.getElementById('cdActClient').value = '';
+    cdActClientShow(false);
     document.getElementById('cdActText').value = ''; document.getElementById('cdActQty').value = '';
     renderDayStaff(); renderClients(); scheduleSave('day_close');
     document.getElementById('cdActText').focus();
