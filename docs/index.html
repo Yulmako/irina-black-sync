@@ -7566,7 +7566,7 @@
   document.getElementById('cdActAddToggle').addEventListener('click', () => {
     const row = document.getElementById('cdActAddRow'); row.hidden = !row.hidden;
     if(row.hidden) cdActClientShow(false);
-    if(!row.hidden) document.getElementById('cdActText').focus();
+    if(!row.hidden){ if(cdActClientNeeded()) cdActClientShow(true); else document.getElementById('cdActText').focus(); }
   });
   document.getElementById('cdActCancel').addEventListener('click', () => { document.getElementById('cdActAddRow').hidden = true; cdActClientShow(false); });
   // Выбор клиента для записи активности: лёгкий список подсказок (до 8 совпадений) вместо datalist на тысячи клиентов
@@ -7605,12 +7605,21 @@
     document.getElementById('cdActClientSug').hidden = true;
   });
   document.getElementById('cdActClient').addEventListener('blur', () => { setTimeout(() => { document.getElementById('cdActClientSug').hidden = true; }, 150); });
+  const CALL_TYPE = 'Обзвон клиентов';
+  function cdActClientNeeded(){
+    const need = document.getElementById('cdActType').value === CALL_TYPE;
+    const inp = document.getElementById('cdActClient');
+    inp.placeholder = need ? 'Клиент (обязательно для обзвона): имя или телефон' : 'Клиент (необязательно): начните вводить имя или телефон';
+    inp.required = need;
+    return need;
+  }
+  document.getElementById('cdActType').addEventListener('change', () => { if(cdActClientNeeded() && document.getElementById('cdActClientRow').hidden) cdActClientShow(true); });
   function cdActClientShow(on){
     document.getElementById('cdActClientRow').hidden = !on;
     document.getElementById('cdActClientToggle').textContent = on ? '− Клиент' : '+ Клиент';
     if(on) document.getElementById('cdActClient').focus(); else { document.getElementById('cdActClient').value = ''; cdClientSel = null; document.getElementById('cdActClientSug').hidden = true; }
   }
-  document.getElementById('cdActClientToggle').addEventListener('click', () => cdActClientShow(document.getElementById('cdActClientRow').hidden));
+  document.getElementById('cdActClientToggle').addEventListener('click', () => { if(!document.getElementById('cdActClientRow').hidden && cdActClientNeeded()){ document.getElementById('cdActClient').focus(); return; } cdActClientShow(document.getElementById('cdActClientRow').hidden); });
   function cdActSave(){
     const date = document.getElementById('closeDayDate').value; if(!date) return;
     const text = document.getElementById('cdActText').value.trim();
@@ -7619,6 +7628,11 @@
     if(!text && !qty){ document.getElementById('cdActText').focus(); return; }
     const clientText = document.getElementById('cdActClient').value.trim();
     let cl = null;
+    if(!clientText && CALL_TYPE === type){   // обзвон без клиента не сохраняем
+      cdActClientShow(true);
+      showReportToast('Для «' + CALL_TYPE + '» укажите клиента.');
+      return;
+    }
     if(clientText){
       if(cdClientSel && cdClientSel.label === clientText) cl = cdClientSel.c;
       else {   // ввели без выбора из списка: берём единственное совпадение
@@ -7632,7 +7646,7 @@
     list.push({ id: 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), time: String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0'),
       type, text, qty, who: document.getElementById('cdActWho').value,
       clientKey: cl ? String(cl.id) : undefined, clientName: cl ? (cl.name || '') : undefined, clientPhone: cl ? (cl.phone || '') : undefined });
-    cdActClientShow(false);
+    cdActClientShow(false); if(cdActClientNeeded()) cdActClientShow(true);
     document.getElementById('cdActText').value = ''; document.getElementById('cdActQty').value = '';
     renderDayStaff(); renderClients(); scheduleSave('day_close');
     document.getElementById('cdActText').focus();
