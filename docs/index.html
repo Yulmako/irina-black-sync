@@ -3247,6 +3247,20 @@
   // Новые клиенты за период Аналитики: один ряд на клиента (его первый «новый» визит в периоде).
   // Те же правила, что в Закрытии дня: отметка zapis.kz или ручная звёздочка; неявки и отменённые визиты не считаются.
   let newClientRows = [], newVisitsInPeriod = 0;
+  // Новые клиенты по мастерам: у каждого мастера — клиенты с отметкой «новый» на его собственных визитах за период
+  // (как в Закрытии дня). Если новый гость был у двух мастеров, он учтён у обоих; в общем итоге — один раз.
+  function newClientsByMaster(from, to){
+    const per = new Map();
+    for(const b of state.bookings){
+      const d = dayStr(b.start); if(d < from || d > to) continue;
+      if(!isNewBooking(b) || b.status === 'NOT_SERVED' || visitStatus(b.id) === 'cancelled') continue;
+      const m = visitMaster(b);
+      if(!per.has(m)) per.set(m, new Set());
+      per.get(m).add(newKeyOf(b));
+    }
+    const out = new Map(); per.forEach((set, m) => out.set(m, set.size));
+    return out;
+  }
   function newClientsInPeriod(from, to){
     const byKey = new Map();
     newVisitsInPeriod = 0;
@@ -3474,8 +3488,7 @@
       empty.hidden = true;
       let html = '';
       let lastZone = null;
-      const newByMaster = new Map();
-      for(const x of newClientRows) newByMaster.set(x.master, (newByMaster.get(x.master) || 0) + 1);
+      const newByMaster = newClientsByMaster(from, to);
       for(const r of rows){
         if(r.zone !== lastZone){
           html += '<tr class="zone-row"><td colspan="8">'+esc(r.zone||'Без зоны')+'</td></tr>';
@@ -3493,7 +3506,7 @@
           '</tr>';
       }
       html += '<tr class="total-row"><td>Итого</td><td class="num">'+rows.reduce((s,r)=>s+r.services,0)+'</td>' +
-        '<td class="num">'+rows.reduce((s,r)=>s+(newByMaster.get(r.name) || 0),0)+'</td>' +
+        '<td class="num" title="Всего уникальных новых клиентов за период. Если новый гость был у двух мастеров, у каждого он засчитан, а в итоге — один раз.">'+newClientRows.length+'</td>' +
         '<td class="num">'+fmt(totalRevenue)+'</td><td class="num">'+fmt(totalConsumables)+'</td>' +
         '<td class="num">'+fmt(totalProfit)+'</td><td class="num">'+fmt(rows.reduce((s,r)=>s+r.salary,0))+'</td>' +
         '<td class="num">'+fmt(totalNet)+'</td></tr>';
@@ -6024,7 +6037,7 @@
     // новые клиенты периода: клиент считается один раз, у мастера его первого «нового» визита
     const newRows = newClientsInPeriod(from, to);
     for(const m of byM.values()) m.newCl = 0;
-    for(const r of newRows){ const m = byM.get(r.master); if(m) m.newCl++; }
+    newClientsByMaster(from, to).forEach((cnt, name) => { const m = byM.get(name); if(m) m.newCl = cnt; });
     const newTotal = newRows.length;
     const masters = Array.from(byM.values()).map(m => {
       const profit = m.rev - m.cons, byRate = Math.round(profit * m.rate);
