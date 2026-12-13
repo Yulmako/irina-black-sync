@@ -206,6 +206,10 @@
   .ct-act .ct-done:not(:disabled):hover{filter:brightness(1.08); background:var(--accent); color:var(--accent-ink);}
   .ct-act .ct-done:disabled{opacity:.5; cursor:not-allowed;}
   @media (max-width:720px){ .ct-act{flex-wrap:wrap;} .ct-act .ct-comment{flex:1 1 100%;} .ct-act .ct-done{flex:1 1 100%;} }
+  .cd-pick{position:relative;}
+  .cd-pick-list{position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:30; background:var(--surface); border:1px solid var(--border); border-radius:10px; box-shadow:var(--shadow); overflow:hidden;}
+  .cd-pick-item{display:block; width:100%; text-align:left; padding:8px 12px; background:none; border:none; color:var(--ink); font:inherit; font-size:13.5px; cursor:pointer;}
+  .cd-pick-item:hover{background:var(--surface-2);}
   .cl-src{padding:5px 8px; border-radius:8px; border:1px solid var(--border); background:var(--surface); color:var(--muted); font:inherit; font-size:12.5px; max-width:170px; cursor:pointer;}
   .cl-src.set{color:var(--ink); font-weight:600;}
   .cl-src:focus{outline:none; border-color:var(--accent);}
@@ -1228,6 +1232,7 @@
         </table>
       </div>
       <div class="empty" id="clientsEmpty" hidden><b>Ничего не найдено</b>Попробуйте изменить поиск.</div>
+      <div style="padding:12px 16px; text-align:center;" id="clientsMoreBox" hidden><button type="button" class="refresh-btn" id="clientsMore">Показать ещё</button></div>
     </div>
   </div>
 
@@ -1761,8 +1766,10 @@
           <button type="button" class="am-cancel" id="cdActCancel">Отмена</button>
         </div>
         <div class="add-master-row" id="cdActClientRow" hidden style="padding-top:0;">
-          <input type="text" id="cdActClient" list="cdActClientList" placeholder="Клиент (необязательно): имя или телефон" autocomplete="off" style="flex:1; min-width:240px;">
-          <datalist id="cdActClientList"></datalist>
+          <div class="cd-pick" style="flex:1; min-width:240px;">
+            <input type="text" id="cdActClient" placeholder="Клиент (необязательно): начните вводить имя или телефон" autocomplete="off" style="width:100%;">
+            <div class="cd-pick-list" id="cdActClientSug" hidden></div>
+          </div>
         </div>
         <div id="cdClientTasks" class="cd-ct-box" hidden></div>
         <div class="cd-act-summary" id="cdActSummary"></div>
@@ -2025,7 +2032,7 @@
 
   const state = { bookings: [], tab: 'bookings', bookingSortKey: 'date', bookingSortDir: 'asc',
     search: '', status: '', master: '', dateFrom: '', dateTo: '',
-    clientSearch: '', clientStatus: '', clientSort: 'visits', masterSearch: '', consSearch: '', invSearch: '',
+    clientSearch: '', clientLimit: 200, clientStatus: '', clientSort: 'visits', masterSearch: '', consSearch: '', invSearch: '',
     invHistorySearch: '', invHistoryType: '', invHistoryFrom: '', invHistoryTo: '', invChartBucket: null,
     analyticsExpanded: new Set(), gridGranularity: 'auto', gridExport: null, inventoryEdits: [], invStockFilter: '', invCategoryFilter: '', invHistoryCategory: '',
     pnlUnlocked: false, invEditingItem: null, masterEditing: null,
@@ -2138,7 +2145,16 @@
   function isNewBooking(b){
     if(isImportedBooking(b)) return false;
     const o = dayClose.newOverride && dayClose.newOverride[b.id];
-    return typeof o === 'boolean' ? o : !!b.new_client;
+    return typeof o === 'boolean' ? o : (!!b.new_client || !!(dayClose.newSeen && dayClose.newSeen[b.id]));
+  }
+  // Базовое значение без ручной правки: отметка zapis.kz или та, что CRM уже видела раньше (zapis.kz снимает её после визита)
+  const baseNewFlag = b => !!b.new_client || !!(dayClose.newSeen && dayClose.newSeen[b.id]);
+  // Запоминаем в CRM каждую отметку «новый клиент», которую видим в записях, чтобы она не пропадала после синхронизации
+  function rememberNewFlags(){
+    if(!dayClose.newSeen) dayClose.newSeen = {};
+    let added = 0;
+    for(const b of state.bookings){ if(b.new_client && !isImportedBooking(b) && !dayClose.newSeen[b.id]){ dayClose.newSeen[b.id] = true; added++; } }
+    if(added) scheduleSave('day_close');
   }
   function newClientKeys(list){
     const keys = new Set();
@@ -2373,7 +2389,11 @@
     cnt.title = 'Клиенты берутся из записей zapis.kz, загруженных в CRM. Более ранняя история (импорт из таблиц) без имён и телефонов, поэтому в список не входит.';
     if(!rows.length){ body.innerHTML = ''; empty.hidden = false; return; }
     empty.hidden = true;
-    body.innerHTML = rows.map(c => (
+    const shown = rows.slice(0, state.clientLimit);
+    const moreBox = document.getElementById('clientsMoreBox');
+    moreBox.hidden = rows.length <= shown.length;
+    if(!moreBox.hidden) document.getElementById('clientsMore').textContent = 'Показать ещё (' + Math.min(200, rows.length - shown.length) + ' из ' + (rows.length - shown.length) + ')';
+    body.innerHTML = shown.map(c => (
       '<tr>' +
       '<td class="client-cell"><b>'+esc(c.name || 'Без имени')+'</b><span>'+esc(c.phone||'')+'</span></td>' +
       '<td>'+c.visits+'</td>' +
@@ -4061,6 +4081,7 @@
   const dayClose = {
     prices: {},
     priceSyncAsked: false,   // один раз предлагали заменить суммы в открытых днях на данные zapis.kz
+    newSeen: {},     // id записей, у которых CRM хотя бы раз видела отметку «новый клиент» из zapis.kz
     newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (поверх данных zapis.kz)
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
@@ -6595,7 +6616,7 @@
       const b = state.bookings.find(x => String(x.id) === star.dataset.booking);
       if(b){
         const want = !isNewBooking(b);
-        if(want === !!b.new_client) delete dayClose.newOverride[b.id]; else dayClose.newOverride[b.id] = want;
+        if(want === baseNewFlag(b)) delete dayClose.newOverride[b.id]; else dayClose.newOverride[b.id] = want;
         scheduleSave('day_close');
         renderCloseDay();
       }
@@ -7548,19 +7569,46 @@
     if(!row.hidden) document.getElementById('cdActText').focus();
   });
   document.getElementById('cdActCancel').addEventListener('click', () => { document.getElementById('cdActAddRow').hidden = true; cdActClientShow(false); });
-  // Выбор клиента для записи активности: подсказки по имени и телефону
-  let cdClientOpts = new Map();
+  // Выбор клиента для записи активности: лёгкий список подсказок (до 8 совпадений) вместо datalist на тысячи клиентов
+  let cdClientCache = null, cdClientCacheKey = '', cdClientSel = null;
   const cdClientLabel = c => (c.name || 'Без имени') + (c.phone ? ' · ' + c.phone : '');
-  function fillCdClientList(){
-    cdClientOpts = new Map();
-    for(const c of buildClients()){ if(c.id === 'import-client' || !c.real) continue; cdClientOpts.set(cdClientLabel(c), c); }
-    document.getElementById('cdActClientList').innerHTML = Array.from(cdClientOpts.keys()).sort((a, b) => a.localeCompare(b, 'ru')).map(l => '<option value="' + esc(l) + '"></option>').join('');
+  function cdClientList(){
+    const key = state.bookings.length + '|' + (state.bookings[0] && state.bookings[0].id) + '|' + (state.bookings.length ? state.bookings[state.bookings.length - 1].id : '');
+    if(!cdClientCache || cdClientCacheKey !== key){
+      cdClientCacheKey = key;
+      cdClientCache = buildClients().filter(c => c.id !== 'import-client' && c.real).map(c => ({ c, label: cdClientLabel(c), hay: ((c.name || '') + ' ' + (c.phone || '')).toLowerCase(), digits: (c.phone || '').replace(/\D/g, '') }));
+    }
+    return cdClientCache;
   }
-  document.getElementById('cdActClient').addEventListener('focus', fillCdClientList);
+  function cdClientFind(q){
+    q = q.trim().toLowerCase(); if(q.length < 2) return [];
+    const qd = q.replace(/\D/g, ''), out = [];
+    for(const x of cdClientList()){
+      if(x.hay.includes(q) || (qd.length >= 3 && x.digits.includes(qd))){ out.push(x); if(out.length >= 8) break; }
+    }
+    return out;
+  }
+  function cdClientSuggest(){
+    const box = document.getElementById('cdActClientSug'), val = document.getElementById('cdActClient').value;
+    if(cdClientSel && cdClientSel.label !== val) cdClientSel = null;
+    const hits = cdClientSel ? [] : cdClientFind(val);
+    box.hidden = !hits.length;
+    box.innerHTML = hits.map((x, i) => '<button type="button" class="cd-pick-item" data-i="' + i + '">' + esc(x.label) + '</button>').join('');
+    box._hits = hits;
+  }
+  document.getElementById('cdActClient').addEventListener('input', cdClientSuggest);
+  document.getElementById('cdActClientSug').addEventListener('mousedown', e => {
+    const b = e.target.closest('.cd-pick-item'); if(!b) return;
+    e.preventDefault();
+    const x = document.getElementById('cdActClientSug')._hits[Number(b.dataset.i)]; if(!x) return;
+    cdClientSel = x; document.getElementById('cdActClient').value = x.label;
+    document.getElementById('cdActClientSug').hidden = true;
+  });
+  document.getElementById('cdActClient').addEventListener('blur', () => { setTimeout(() => { document.getElementById('cdActClientSug').hidden = true; }, 150); });
   function cdActClientShow(on){
     document.getElementById('cdActClientRow').hidden = !on;
     document.getElementById('cdActClientToggle').textContent = on ? '− Клиент' : '+ Клиент';
-    if(on) document.getElementById('cdActClient').focus(); else document.getElementById('cdActClient').value = '';
+    if(on) document.getElementById('cdActClient').focus(); else { document.getElementById('cdActClient').value = ''; cdClientSel = null; document.getElementById('cdActClientSug').hidden = true; }
   }
   document.getElementById('cdActClientToggle').addEventListener('click', () => cdActClientShow(document.getElementById('cdActClientRow').hidden));
   function cdActSave(){
@@ -7570,13 +7618,14 @@
     const type = document.getElementById('cdActType').value;
     if(!text && !qty){ document.getElementById('cdActText').focus(); return; }
     const clientText = document.getElementById('cdActClient').value.trim();
-    if(clientText && !cdClientOpts.size) fillCdClientList();
-    let cl = clientText ? cdClientOpts.get(clientText) : null;
-    if(clientText && !cl){   // ввели часть имени/телефона без выбора из списка: берём единственное совпадение
-      const q = clientText.toLowerCase(), qd = q.replace(/\D/g, '');
-      const hits = Array.from(cdClientOpts.values()).filter(c => (c.name || '').toLowerCase().includes(q) || (qd && (c.phone || '').replace(/\D/g, '').includes(qd)));
-      if(hits.length === 1) cl = hits[0];
-      else { showReportToast(hits.length ? 'Найдено клиентов: ' + hits.length + '. Выберите нужного из списка.' : 'Такого клиента нет в списке. Выберите из подсказок или очистите поле.'); document.getElementById('cdActClient').focus(); return; }
+    let cl = null;
+    if(clientText){
+      if(cdClientSel && cdClientSel.label === clientText) cl = cdClientSel.c;
+      else {   // ввели без выбора из списка: берём единственное совпадение
+        const hits = cdClientFind(clientText);
+        if(hits.length === 1) cl = hits[0].c;
+        else { showReportToast(hits.length ? 'Найдено клиентов: ' + hits.length + '. Выберите нужного из списка.' : 'Такого клиента нет в списке. Выберите из подсказок или очистите поле.'); document.getElementById('cdActClient').focus(); return; }
+      }
     }
     const now = new Date();
     const list = dayClose.staff.activity[date] || (dayClose.staff.activity[date] = []);
@@ -8046,9 +8095,11 @@
     document.getElementById('dateTo').value = '';
     renderBookings();
   });
-  document.getElementById('statusClients').addEventListener('change', e => { state.clientStatus = e.target.value; renderClients(); });
-  document.getElementById('searchClients').addEventListener('input', e => { state.clientSearch = e.target.value; renderClients(); });
-  document.getElementById('sortClients').addEventListener('change', e => { state.clientSort = e.target.value; renderClients(); });
+  document.getElementById('statusClients').addEventListener('change', e => { state.clientStatus = e.target.value; state.clientLimit = 200; renderClients(); });
+  document.getElementById('clientsMore').addEventListener('click', () => { state.clientLimit += 200; renderClients(); });
+  let clientSearchT = null;
+  document.getElementById('searchClients').addEventListener('input', e => { state.clientSearch = e.target.value; state.clientLimit = 200; clearTimeout(clientSearchT); clientSearchT = setTimeout(renderClients, 250); });
+  document.getElementById('sortClients').addEventListener('change', e => { state.clientSort = e.target.value; state.clientLimit = 200; renderClients(); });
 
   document.getElementById('searchMasters').addEventListener('input', e => { state.masterSearch = e.target.value; renderMasters(); });
   document.getElementById('addMasterToggle').addEventListener('click', () => {
@@ -8094,7 +8145,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newSeen: dayClose.newSeen, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -8206,6 +8257,7 @@
     else if(!dayClose.tasksStart){ dayClose.tasksStart = todayStr(); setTimeout(() => scheduleSave('day_close'), 0); }
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
+    dayClose.newSeen = dc.newSeen || {};
     dayClose.staffFines = dc.staffFines || {};
     dayClose.masterPaid = dc.masterPaid || {};
     dayClose.consumables = dc.consumables || {};
@@ -8597,6 +8649,7 @@
       if(!localPending) applyKv(data.kv);
       lastRefreshedAt = nowHM();
       renderEverything();
+      rememberNewFlags();
       renderSyncNote();
       offerPriceSync();
     }catch(e){
@@ -8805,6 +8858,7 @@
       document.getElementById('gate').hidden = true;
       document.getElementById('app').hidden = false;
       renderEverything();
+      rememberNewFlags();
       renderSyncNote();
       setTimeout(autoPublishBackfill, 1500);
       setTimeout(offerPriceSync, 2500);
