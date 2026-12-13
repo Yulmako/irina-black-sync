@@ -1538,6 +1538,7 @@
           <button type="button" class="refresh-btn" id="newClientsDownload">Скачать (Excel)</button>
         </div>
       </div>
+      <div class="result-count" id="newClientsHint" hidden style="padding:0 16px 10px;"></div>
       <div class="table-scroll">
         <table>
           <thead><tr><th>Дата</th><th>Клиент</th><th>Телефон</th><th>Мастер</th><th>Услуги</th><th>Запись</th><th>Статус</th><th>Звонок</th><th>Комментарий администратора</th></tr></thead>
@@ -2142,9 +2143,19 @@
 
   // Ключи (клиент) записей с отметкой «новый» из zapis.kz; не считаем неявки, отменённые услуги и архив из таблиц.
   // «Новый клиент»: по данным zapis.kz, но админ может поправить вручную звёздочкой в Закрытии дня.
+  // Ключ клиента для подсчёта новых: client_id; если его нет — телефон+имя; если нет и телефона — имя+запись
+  // (иначе разные новые гости с одним именем «Клиент» или общим телефоном схлопывались бы в одного).
+  function newKeyOf(b){
+    if(b.client_id) return 'id:' + b.client_id;
+    if(b.client_phone) return 'ph:' + b.client_phone + '|' + (b.client_name || '');
+    return 'n:' + (b.client_name || '') + '|' + b.id;
+  }
+  // Ручная отметка хранится и по записи, и по «клиент + день» — если zapis.kz пересоздаст запись с новым номером, отметка не потеряется
+  const newDayKey = b => newKeyOf(b) + '|' + dayStr(b.start);
   function isNewBooking(b){
     if(isImportedBooking(b)) return false;
-    const o = dayClose.newOverride && dayClose.newOverride[b.id];
+    let o = dayClose.newOverride && dayClose.newOverride[b.id];
+    if(typeof o !== 'boolean') o = dayClose.newOverrideDay && dayClose.newOverrideDay[newDayKey(b)];
     return typeof o === 'boolean' ? o : (!!b.new_client || !!(dayClose.newSeen && dayClose.newSeen[b.id]));
   }
   // Базовое значение без ручной правки: отметка zapis.kz или та, что CRM уже видела раньше (zapis.kz снимает её после визита)
@@ -2161,8 +2172,7 @@
     for(const b of list){
       if(!isNewBooking(b) || b.status === 'NOT_SERVED') continue;
       if(typeof visitStatus === 'function' && visitStatus(b.id) === 'cancelled') continue;
-      const k = b.client_id || b.client_phone || b.client_name;
-      if(k) keys.add(String(k));
+      keys.add(newKeyOf(b));
     }
     return keys;
   }
@@ -3236,15 +3246,17 @@
 
   // Новые клиенты за период Аналитики: один ряд на клиента (его первый «новый» визит в периоде).
   // Те же правила, что в Закрытии дня: отметка zapis.kz или ручная звёздочка; неявки и отменённые визиты не считаются.
-  let newClientRows = [];
+  let newClientRows = [], newVisitsInPeriod = 0;
   function newClientsInPeriod(from, to){
     const byKey = new Map();
+    newVisitsInPeriod = 0;
     const list = state.bookings.filter(b => { const d = dayStr(b.start); return d >= from && d <= to; })
       .sort((a, b) => new Date(a.start) - new Date(b.start));
     for(const b of list){
       if(!isNewBooking(b) || b.status === 'NOT_SERVED' || visitStatus(b.id) === 'cancelled') continue;
-      const k = b.client_id || b.client_phone || b.client_name;
-      if(k && !byKey.has(String(k))) byKey.set(String(k), b);
+      const k = newKeyOf(b);
+      if(!byKey.has(k)) byKey.set(k, b);
+      newVisitsInPeriod++;
     }
     const stLabel = id => ({ completed: 'Завершена', pending: 'Ожидает' }[visitStatus(id)] || 'Ожидает');
     const today = todayStr(), start = dayClose.tasksStart || today;
@@ -3335,6 +3347,8 @@
       '<td>'+(r.called ? '<span class="pill good">'+esc(r.call)+'</span>' : (r.call === 'Ожидает звонка' ? '<span class="pill warn">'+esc(r.call)+'</span>' : esc(r.call)))+'</td>' +
       '<td>'+esc(r.comment)+'</td></tr>').join('');
     const hd = document.querySelector('#newClientsPanel .panel-heading');
+    const hint = document.getElementById('newClientsHint');
+    if(hint){ hint.hidden = newVisitsInPeriod <= newClientRows.length; hint.textContent = 'Визитов с отметкой «новый»: ' + newVisitsInPeriod + ', клиентов: ' + newClientRows.length + ' — повторные визиты одного клиента считаются один раз.'; }
     if(hd) hd.textContent = 'Новые клиенты за период' + (newClientRows.length ? ' · обзвонено ' + newClientRows.filter(r => r.called).length + ' из ' + newClientRows.length : '');
   }
   document.getElementById('newClientsDownload').addEventListener('click', () => {
@@ -4082,6 +4096,7 @@
     prices: {},
     priceSyncAsked: false,   // один раз предлагали заменить суммы в открытых днях на данные zapis.kz
     newSeen: {},     // id записей, у которых CRM хотя бы раз видела отметку «новый клиент» из zapis.kz
+    newOverrideDay: {}, // то же по «клиент|день»: страховка, если запись в zapis.kz пересоздадут с новым номером
     newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (поверх данных zapis.kz)
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
@@ -4392,7 +4407,7 @@
 
   function newStarHtml(v, editable, vStatus){
     if(isImportedBooking(v) || v.status === 'NOT_SERVED') return '';
-    const on = isNewBooking(v), manual = typeof dayClose.newOverride[v.id] === 'boolean';
+    const on = isNewBooking(v), manual = typeof dayClose.newOverride[v.id] === 'boolean' || typeof (dayClose.newOverrideDay || {})[newDayKey(v)] === 'boolean';
     const title = (on ? 'Новый клиент' : 'Не новый клиент') + (manual ? ' (отмечено вручную)' : ' (по данным zapis.kz)') + (editable ? '. Нажмите, чтобы ' + (on ? 'снять отметку' : 'отметить как нового') : '');
     return '<button type="button" class="cd-new-star'+(on ? ' on' : '')+(manual ? ' manual' : '')+'" data-booking="'+v.id+'" '+(editable ? '' : 'disabled ')+'title="'+esc(title)+'" aria-pressed="'+on+'" aria-label="Новый клиент">'+(on ? '★ Новый клиент' : '☆')+'</button>';
   }
@@ -6616,7 +6631,9 @@
       const b = state.bookings.find(x => String(x.id) === star.dataset.booking);
       if(b){
         const want = !isNewBooking(b);
-        if(want === baseNewFlag(b)) delete dayClose.newOverride[b.id]; else dayClose.newOverride[b.id] = want;
+        if(!dayClose.newOverrideDay) dayClose.newOverrideDay = {};
+        if(want === baseNewFlag(b)){ delete dayClose.newOverride[b.id]; delete dayClose.newOverrideDay[newDayKey(b)]; }
+        else { dayClose.newOverride[b.id] = want; dayClose.newOverrideDay[newDayKey(b)] = want; }
         scheduleSave('day_close');
         renderCloseDay();
       }
@@ -8159,7 +8176,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newSeen: dayClose.newSeen, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newSeen: dayClose.newSeen, newOverrideDay: dayClose.newOverrideDay, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -8272,6 +8289,7 @@
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
     dayClose.newSeen = dc.newSeen || {};
+    dayClose.newOverrideDay = dc.newOverrideDay || {};
     dayClose.staffFines = dc.staffFines || {};
     dayClose.masterPaid = dc.masterPaid || {};
     dayClose.consumables = dc.consumables || {};
