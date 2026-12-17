@@ -1545,7 +1545,7 @@
           <tbody id="newClientsBody"></tbody>
         </table>
       </div>
-      <div class="empty" id="newClientsEmpty" hidden><b>Новых клиентов за этот период нет</b>Отметка «новый» приходит из zapis.kz с момента подключения; в загруженной истории её нет. Её можно поставить вручную звёздочкой в Закрытии дня.</div>
+      <div class="empty" id="newClientsEmpty" hidden><b>Новых клиентов за этот период нет</b>Новыми считаются клиенты, которых вы отметили вручную звёздочкой в Закрытии дня; из zapis.kz отметка не подтягивается.</div>
     </div>
 
     <div class="panel grid-panel">
@@ -2152,20 +2152,13 @@
   }
   // Ручная отметка хранится и по записи, и по «клиент + день» — если zapis.kz пересоздаст запись с новым номером, отметка не потеряется
   const newDayKey = b => newKeyOf(b) + '|' + dayStr(b.start);
+  // «Новый клиент» — только ручная отметка (звёздочка в Закрытии дня). Отметка zapis.kz больше не учитывается.
+  // Отметка хранится по записи и по «клиент + день» (если запись пересоздадут с новым номером, она не потеряется).
   function isNewBooking(b){
     if(isImportedBooking(b)) return false;
     let o = dayClose.newOverride && dayClose.newOverride[b.id];
     if(typeof o !== 'boolean') o = dayClose.newOverrideDay && dayClose.newOverrideDay[newDayKey(b)];
-    return typeof o === 'boolean' ? o : (!!b.new_client || !!(dayClose.newSeen && dayClose.newSeen[b.id]));
-  }
-  // Базовое значение без ручной правки: отметка zapis.kz или та, что CRM уже видела раньше (zapis.kz снимает её после визита)
-  const baseNewFlag = b => !!b.new_client || !!(dayClose.newSeen && dayClose.newSeen[b.id]);
-  // Запоминаем в CRM каждую отметку «новый клиент», которую видим в записях, чтобы она не пропадала после синхронизации
-  function rememberNewFlags(){
-    if(!dayClose.newSeen) dayClose.newSeen = {};
-    let added = 0;
-    for(const b of state.bookings){ if(b.new_client && !isImportedBooking(b) && !dayClose.newSeen[b.id]){ dayClose.newSeen[b.id] = true; added++; } }
-    if(added) scheduleSave('day_close');
+    return o === true;
   }
   function newClientKeys(list){
     const keys = new Set();
@@ -2217,7 +2210,7 @@
     const bookings = state.bookings;
     const total = bookings.length;
     const clientIds = new Set(bookings.map(b => b.client_id || b.client_phone).filter(Boolean));
-    // Новые клиенты за текущий месяц (по сегодня): отметка «новый» приходит из zapis.kz в каждой записи.
+    // Новые клиенты за текущий месяц (по сегодня): только ручные отметки из Закрытия дня.
     const monthKey = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
     const monthNew = newClientKeys(bookings.filter(b => dayStr(b.start).slice(0,7) === monthKey && dayStr(b.start) <= dayStr(now.toISOString())));
     const upcoming = bookings.filter(b => b.status === 'AWAITING' && new Date(b.start) >= now).length;
@@ -2229,7 +2222,7 @@
     tiles[1].textContent = monthNew.size.toLocaleString('ru-RU');
     const newLabel = document.querySelectorAll('.stat .label')[1];
     newLabel.textContent = 'Новых клиентов · ' + MONTHS_FULL[now.getMonth()];
-    newLabel.title = 'Клиенты с отметкой «новый» в zapis.kz, пришедшие с 1 числа по сегодня (без неявок и отмен). Данных из таблиц (до 26.08.2026) отметки нет.';
+    newLabel.title = 'Клиенты, отмеченные вручную как новые (звёздочка в Закрытии дня), с 1 числа по сегодня (без неявок и отмен).';
     tiles[2].textContent = upcoming.toLocaleString('ru-RU');
     tiles[3].textContent = onlineShare + '%';
 
@@ -4108,9 +4101,8 @@
   const dayClose = {
     prices: {},
     priceSyncAsked: false,   // один раз предлагали заменить суммы в открытых днях на данные zapis.kz
-    newSeen: {},     // id записей, у которых CRM хотя бы раз видела отметку «новый клиент» из zapis.kz
     newOverrideDay: {}, // то же по «клиент|день»: страховка, если запись в zapis.kz пересоздадут с новым номером
-    newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (поверх данных zapis.kz)
+    newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (единственный источник: данные zapis.kz не учитываются)
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
     priceManual: {}, // id записи → true: сумму правили руками, её больше не подменяет оплата zapis.kz
@@ -4421,7 +4413,7 @@
   function newStarHtml(v, editable, vStatus){
     if(isImportedBooking(v) || v.status === 'NOT_SERVED') return '';
     const on = isNewBooking(v), manual = typeof dayClose.newOverride[v.id] === 'boolean' || typeof (dayClose.newOverrideDay || {})[newDayKey(v)] === 'boolean';
-    const title = (on ? 'Новый клиент' : 'Не новый клиент') + (manual ? ' (отмечено вручную)' : ' (по данным zapis.kz)') + (editable ? '. Нажмите, чтобы ' + (on ? 'снять отметку' : 'отметить как нового') : '');
+    const title = (on ? 'Новый клиент' : 'Не новый клиент') + (manual ? ' (отмечено вручную)' : '') + (editable ? '. Нажмите, чтобы ' + (on ? 'снять отметку' : 'отметить как нового') : '');
     return '<button type="button" class="cd-new-star'+(on ? ' on' : '')+(manual ? ' manual' : '')+'" data-booking="'+v.id+'" '+(editable ? '' : 'disabled ')+'title="'+esc(title)+'" aria-pressed="'+on+'" aria-label="Новый клиент">'+(on ? '★ Новый клиент' : '☆')+'</button>';
   }
   function renderMasterAdjHtml(date, master, editable){
@@ -6645,7 +6637,7 @@
       if(b){
         const want = !isNewBooking(b);
         if(!dayClose.newOverrideDay) dayClose.newOverrideDay = {};
-        if(want === baseNewFlag(b)){ delete dayClose.newOverride[b.id]; delete dayClose.newOverrideDay[newDayKey(b)]; }
+        if(!want){ delete dayClose.newOverride[b.id]; delete dayClose.newOverrideDay[newDayKey(b)]; }
         else { dayClose.newOverride[b.id] = want; dayClose.newOverrideDay[newDayKey(b)] = want; }
         scheduleSave('day_close');
         renderCloseDay();
@@ -8189,7 +8181,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newSeen: dayClose.newSeen, newOverrideDay: dayClose.newOverrideDay, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newOverrideDay: dayClose.newOverrideDay, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -8301,7 +8293,6 @@
     else if(!dayClose.tasksStart){ dayClose.tasksStart = todayStr(); setTimeout(() => scheduleSave('day_close'), 0); }
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
-    dayClose.newSeen = dc.newSeen || {};
     dayClose.newOverrideDay = dc.newOverrideDay || {};
     dayClose.staffFines = dc.staffFines || {};
     dayClose.masterPaid = dc.masterPaid || {};
@@ -8694,7 +8685,6 @@
       if(!localPending) applyKv(data.kv);
       lastRefreshedAt = nowHM();
       renderEverything();
-      rememberNewFlags();
       renderSyncNote();
       offerPriceSync();
     }catch(e){
@@ -8903,7 +8893,6 @@
       document.getElementById('gate').hidden = true;
       document.getElementById('app').hidden = false;
       renderEverything();
-      rememberNewFlags();
       renderSyncNote();
       setTimeout(autoPublishBackfill, 1500);
       setTimeout(offerPriceSync, 2500);
