@@ -82,6 +82,7 @@
   #analyticsStats{grid-template-columns:repeat(6,1fr);}
   .stat{background:var(--surface); border:1px solid var(--border); border-radius:14px; padding:16px 18px; box-shadow:var(--shadow); display:flex; flex-direction:column; gap:6px; min-width:0;}
   .stat .label{font-size:12.5px; color:var(--muted); font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .stat .sub{font-size:11.5px; color:var(--muted); margin-top:-2px; white-space:nowrap;}
   .stat .value{font-family:'Fraunces',serif; font-size:28px; font-weight:600; white-space:nowrap; font-variant-numeric:tabular-nums;}
   .stat.accent .value{color:var(--accent);}
   #analyticsStats .stat{padding:14px 14px;}
@@ -1460,9 +1461,9 @@
       <div class="stat"><span class="label">ЗП мастеров</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЧП салона</span><span class="value">—</span></div>
       <div class="stat"><span class="label" title="Уникальные клиенты, которые были в салоне за выбранный период (клиент, ходивший к двум мастерам, считается один раз).">Всего клиентов</span><span class="value" id="analyticsClientsTotal">—</span></div>
-      <div class="stat"><span class="label" title="Клиенты периода, у которых к концу периода уже 2 визита и больше. Совпадает с итогом в таблице по мастерам.">Вторичных + постоянных</span><span class="value" id="analyticsClientsBack">—</span></div>
+      <div class="stat"><span class="label" title="Вторичные + постоянные: клиенты периода, у которых к концу периода уже 2 визита и больше. Совпадает с итогом в таблице по мастерам.">Вернувшиеся клиенты</span><span class="value" id="analyticsClientsBack">—</span><span class="sub">вторичные + постоянные</span></div>
       <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
-      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз, по всей базе активных мастеров: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость за всё время</span><span class="value" id="analyticsReturnRate">—</span></div>
+      <div class="stat"><span class="label" title="За всё время, не зависит от периода. Доля клиентов, вернувшихся хотя бы раз, по всей базе активных мастеров: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость</span><span class="value" id="analyticsReturnRate">—</span><span class="sub">за всё время</span></div>
     </div>
 
     <div class="analytics-split viz-root">
