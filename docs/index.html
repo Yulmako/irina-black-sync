@@ -1459,6 +1459,8 @@
       <div class="stat accent"><span class="label">Прибыль</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЗП мастеров</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЧП салона</span><span class="value">—</span></div>
+      <div class="stat"><span class="label" title="Все клиенты активных мастеров с именем и телефоном из записей. На сегодняшний день, без учёта периода.">Всего клиентов</span><span class="value" id="analyticsClientsTotal">—</span></div>
+      <div class="stat"><span class="label" title="Клиенты со статусом «Вторичные» (2 визита) и «Постоянные» (3 и больше). На сегодняшний день, без учёта периода.">Вторичных + постоянных</span><span class="value" id="analyticsClientsBack">—</span></div>
       <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
       <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость</span><span class="value" id="analyticsReturnRate">—</span></div>
     </div>
@@ -1512,7 +1514,7 @@
       <div class="table-scroll">
         <table>
           <thead><tr>
-            <th>Мастер</th><th class="num">Услуг</th><th class="num" title="Новые клиенты за период (клиент записывается мастеру своего первого нового визита)">Новых клиентов</th><th class="num">Выручка</th>
+            <th>Мастер</th><th class="num">Услуг</th><th class="num" title="Новые клиенты за период (клиент записывается мастеру своего первого нового визита)">Новых клиентов</th><th class="num" title="Клиенты, которые были у мастера в периоде и к концу периода пришли в салон 2 раза и больше (вторичные + постоянные). Если клиент ходил к двум мастерам, он засчитан каждому, в итоге — один раз.">Вторичных и постоянных</th><th class="num">Выручка</th>
             <th class="num">Расходники</th><th class="num">Прибыль</th>
             <th class="num">ЗП мастера</th><th class="num">ЧП салона</th>
           </tr></thead>
@@ -3321,6 +3323,7 @@
     rows.sort((a, b) => a.pct - b.pct || b.total - a.total || a.master.localeCompare(b.master, 'ru'));
     const tot = { master: 'ВСЕГО', 'Вторичные': 0, 'Первичные': 0, 'Постоянные': 0, 'Спящие': 0, total: 0, isTotal: true };
     rows.forEach(r => { for(const k of CLIENT_STATUSES) tot[k] += r[k]; tot.total += r.total; });
+    tot.back = tot['Вторичные'] + tot['Постоянные'];
     tot.pct = pct(tot);
     return { rows, tot };
   }
@@ -3331,6 +3334,9 @@
     const { rows, tot } = buildReturnRows(); returnRows = rows.concat(rows.length ? [tot] : []);
     const el = document.getElementById('analyticsReturnRate');
     if(el) el.textContent = rows.length ? fmtPct(tot.pct) : '—';
+    const eT = document.getElementById('analyticsClientsTotal'), eB = document.getElementById('analyticsClientsBack');
+    if(eT) eT.textContent = rows.length ? tot.total.toLocaleString('ru-RU') : '—';
+    if(eB) eB.textContent = rows.length ? tot.back.toLocaleString('ru-RU') : '—';
     const body = document.getElementById('returnBody'); if(!body) return;
     document.getElementById('returnEmpty').hidden = rows.length > 0;
     const cell = n => n ? n : '<span class="cd-status-note">—</span>';
@@ -3416,11 +3422,12 @@
     const totalProfit = rows.reduce((s,r)=>s+r.profit,0);
     const totalSalary = rows.reduce((s,r)=>s+r.salary,0);
     const totalNet = rows.reduce((s,r)=>s+r.net,0);
+    const retInfo = returningClientsByMaster(from, to);
     // ---- Лидеры периода (топ-3): вторичные и постоянные клиенты, услуги, ЧП салона ----
     (function(){
       const el = document.getElementById('leaderTiles');
       const plural = (v, one, few, many) => v + ' ' + (v%10===1&&v%100!==11 ? one : (v%10>=2&&v%10<=4&&(v%100<10||v%100>=20) ? few : many));
-      const ret = returningClientsByMaster(from, to);   // клиенты периода, у которых к концу периода уже 2+ визита
+      const ret = retInfo;   // клиенты периода, у которых к концу периода уже 2+ визита
       rows.forEach(r => { r.returning = ret.byMaster.get(r.name) || 0; });
       const topOf = key => rows.filter(r => r[key] > 0).sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name, 'ru')).slice(0, 3);
       const share = (v, total) => total > 0 ? Math.round(v/total*100)+'%' : '—';
@@ -3509,13 +3516,14 @@
       const newByMaster = newClientsByMaster(from, to);
       for(const r of rows){
         if(r.zone !== lastZone){
-          html += '<tr class="zone-row"><td colspan="8">'+esc(r.zone||'Без зоны')+'</td></tr>';
+          html += '<tr class="zone-row"><td colspan="9">'+esc(r.zone||'Без зоны')+'</td></tr>';
           lastZone = r.zone;
         }
         html += '<tr>' +
           '<td>'+esc(r.name)+' <span class="rate-pill">'+Math.round(r.commission_rate*100)+'%</span></td>' +
           '<td class="num">'+r.services+'</td>' +
           '<td class="num'+(newByMaster.get(r.name) ? '' : ' zero')+'">'+(newByMaster.get(r.name) || '—')+'</td>' +
+          '<td class="num'+(retInfo.byMaster.get(r.name) ? '' : ' zero')+'">'+(retInfo.byMaster.get(r.name) || '—')+'</td>' +
           '<td class="num">'+fmt(r.revenue)+'</td>' +
           '<td class="num">'+fmt(r.consumables)+'</td>' +
           '<td class="num">'+fmt(r.profit)+'</td>' +
@@ -3525,6 +3533,7 @@
       }
       html += '<tr class="total-row"><td>Итого</td><td class="num">'+rows.reduce((s,r)=>s+r.services,0)+'</td>' +
         '<td class="num" title="Всего уникальных новых клиентов за период. Если новый гость был у двух мастеров, у каждого он засчитан, а в итоге — один раз.">'+newClientRows.length+'</td>' +
+        '<td class="num" title="Всего уникальных вторичных и постоянных клиентов за период.">'+retInfo.unique+'</td>' +
         '<td class="num">'+fmt(totalRevenue)+'</td><td class="num">'+fmt(totalConsumables)+'</td>' +
         '<td class="num">'+fmt(totalProfit)+'</td><td class="num">'+fmt(rows.reduce((s,r)=>s+r.salary,0))+'</td>' +
         '<td class="num">'+fmt(totalNet)+'</td></tr>';
@@ -6052,14 +6061,15 @@
     for(const a of data.salaryAdj){ const m = byM.get(a.master); if(m) m.adj += Number(a.amount); }
     // новые клиенты периода: клиент считается один раз, у мастера его первого «нового» визита
     const newRows = newClientsInPeriod(from, to);
-    for(const m of byM.values()) m.newCl = 0;
+    const retX = returningClientsByMaster(from, to);
+    for(const m of byM.values()){ m.newCl = 0; m.ret = retX.byMaster.get(m.name) || 0; }
     newClientsByMaster(from, to).forEach((cnt, name) => { const m = byM.get(name); if(m) m.newCl = cnt; });
     const newTotal = newRows.length;
     const masters = Array.from(byM.values()).map(m => {
       const profit = m.rev - m.cons, byRate = Math.round(profit * m.rate);
       const salary = Math.round(profit * m.rate + m.adj);
       return Object.assign(m, { profit, byRate, salary, net: profit - salary });
-    }).filter(m => m.rev || m.cons || m.svc || m.adj || m.newCl).sort((a, b) => a.zone.localeCompare(b.zone, 'ru') || a.name.localeCompare(b.name, 'ru'));
+    }).filter(m => m.rev || m.cons || m.svc || m.adj || m.newCl || m.ret).sort((a, b) => a.zone.localeCompare(b.zone, 'ru') || a.name.localeCompare(b.name, 'ru'));
     const sum = (arr, f) => arr.reduce((t, x) => t + f(x), 0);
     const totalRev = sum(masters, m => m.rev), totalCons = sum(masters, m => m.cons), totalProfit = totalRev - totalCons;
     const totalSalary = sum(masters, m => m.salary), totalAdj = sum(masters, m => m.adj), totalByRate = sum(masters, m => m.byRate);
@@ -6127,9 +6137,9 @@
       proc.push(R('total', 'Итого', '', sum(payroll, r => r[2])));
     }
 
-    const mast = [R('head', 'Мастер', 'Зал', 'Ставка', 'Услуг, шт', 'Новых клиентов', 'Выручка, ₸', 'Расходники, ₸', 'Прибыль, ₸', 'ЗП по ставке, ₸', 'Вычеты и поправки, ₸', 'ЗП мастера, ₸', 'ЧП салона, ₸')];
-    for(const m of masters) mast.push(R('row', m.name, m.zone, pct(m.rate, 'pct0'), n(m.svc), m.newCl, n(m.rev), n(m.cons), n(m.profit), n(m.byRate), n(m.adj), n(m.salary), n(m.net)));
-    mast.push(R('total', 'Итого', '', '', sum(masters, m => m.svc), sum(masters, m => m.newCl), n(totalRev), n(totalCons), n(totalProfit), n(totalByRate), n(totalAdj), n(totalSalary), n(totalProfit - totalSalary)));
+    const mast = [R('head', 'Мастер', 'Зал', 'Ставка', 'Услуг, шт', 'Новых клиентов', 'Вторичных и постоянных', 'Выручка, ₸', 'Расходники, ₸', 'Прибыль, ₸', 'ЗП по ставке, ₸', 'Вычеты и поправки, ₸', 'ЗП мастера, ₸', 'ЧП салона, ₸')];
+    for(const m of masters) mast.push(R('row', m.name, m.zone, pct(m.rate, 'pct0'), n(m.svc), m.newCl, m.ret, n(m.rev), n(m.cons), n(m.profit), n(m.byRate), n(m.adj), n(m.salary), n(m.net)));
+    mast.push(R('total', 'Итого', '', '', sum(masters, m => m.svc), sum(masters, m => m.newCl), retX.unique, n(totalRev), n(totalCons), n(totalProfit), n(totalByRate), n(totalAdj), n(totalSalary), n(totalProfit - totalSalary)));
 
     const fl = [R('head', 'Дата', 'Мастер', 'Вычет, ₸', 'Причина', 'Идёт в прибыль салона')];
     fines.forEach(r => fl.push(R('row', ...r)));
