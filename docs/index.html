@@ -392,8 +392,15 @@
   .grid-tools .refresh-btn[disabled]{opacity:.5; cursor:default;}
   .leader-tiles{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:14px; margin-bottom:22px;}
   @media (max-width:760px){ .leader-tiles{grid-template-columns:1fr;} }
-  .leader-tiles .busy-tile{padding:14px 16px; gap:10px; box-shadow:var(--shadow);}
+  .leader-tiles .busy-tile{padding:14px 16px; gap:10px; box-shadow:var(--shadow); justify-content:flex-start;}
   .leader-tiles .bt-label{font-size:12.5px;}
+  .lt-list{display:flex; flex-direction:column; gap:7px;}
+  .lt-row{display:grid; grid-template-columns:18px minmax(0,1fr) auto; align-items:baseline; gap:8px;}
+  .lt-rank{font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums;}
+  .lt-name{font-family:'Fraunces',serif; font-size:17px; font-weight:600; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+  .lt-row.first .lt-name{font-size:22px; font-weight:700; color:var(--accent);}
+  .lt-val{font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums; white-space:nowrap;}
+  .lt-val b{color:var(--ink); font-weight:700;}
   .leader-tiles .bt-value{font-size:22px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
   .busy-block{padding:20px 18px 6px; display:flex; flex-direction:column; gap:16px;}
   .busy-tiles{display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px;}
@@ -3361,6 +3368,26 @@
       .concat(newClientRows.map(r => [r.date.split('-').reverse().join('.'), r.time, r.name, r.phone, r.master, r.services, r.online ? 'Онлайн' : 'В салоне', r.status, r.call, r.comment]));
     downloadXlsxReport('novye-klienty-' + from + '_' + to + '.xlsx', 'Новые клиенты', rows);
   });
+  // Вторичные и постоянные клиенты периода по мастерам: клиент, у которого к концу периода уже 2+ завершённых визита и который был у мастера в периоде.
+  // Посчитано на конец периода (а не на сегодня), поэтому «спящие» не выпадают из прошлых периодов. Импортированная история без имён не учитывается.
+  function returningClientsByMaster(from, to){
+    const nowMs = Date.now(), visitsUpTo = new Map(), counted = b => !isImportedBooking(b) && b.status !== 'NOT_SERVED' && visitStatus(b.id) !== 'cancelled' && new Date(b.start).getTime() <= nowMs;
+    for(const b of state.bookings){
+      if(!counted(b) || dayStr(b.start) > to) continue;
+      const k = clientKeyOf(b); if(!k) continue;
+      visitsUpTo.set(k, (visitsUpTo.get(k) || 0) + 1);
+    }
+    const per = new Map(), uniq = new Set();
+    for(const b of state.bookings){
+      const d = dayStr(b.start); if(d < from || d > to || !counted(b)) continue;
+      const k = clientKeyOf(b); if(!k || (visitsUpTo.get(k) || 0) < 2) continue;
+      const m = visitMaster(b);
+      if(!per.has(m)) per.set(m, new Set());
+      per.get(m).add(k); uniq.add(k);
+    }
+    const byMaster = new Map(); per.forEach((set, m) => byMaster.set(m, set.size));
+    return { byMaster, unique: uniq.size };
+  }
   function renderAnalytics(){
     const from = document.getElementById('analyticsFrom').value;
     const to = document.getElementById('analyticsTo').value;
@@ -3389,27 +3416,28 @@
     const totalProfit = rows.reduce((s,r)=>s+r.profit,0);
     const totalSalary = rows.reduce((s,r)=>s+r.salary,0);
     const totalNet = rows.reduce((s,r)=>s+r.net,0);
-    // ---- Лидеры периода: кто больше всех принёс выручки, оказал услуг и ЧП салона ----
+    // ---- Лидеры периода (топ-3): вторичные и постоянные клиенты, услуги, ЧП салона ----
     (function(){
       const el = document.getElementById('leaderTiles');
-      const leaderOf = key => {
-        let best = null;
-        for(const r of rows) if(r[key] > 0 && (!best || r[key] > best[key])) best = r;
-        return best;
-      };
+      const plural = (v, one, few, many) => v + ' ' + (v%10===1&&v%100!==11 ? one : (v%10>=2&&v%10<=4&&(v%100<10||v%100>=20) ? few : many));
+      const ret = returningClientsByMaster(from, to);   // клиенты периода, у которых к концу периода уже 2+ визита
+      rows.forEach(r => { r.returning = ret.byMaster.get(r.name) || 0; });
+      const topOf = key => rows.filter(r => r[key] > 0).sort((a, b) => b[key] - a[key] || a.name.localeCompare(b.name, 'ru')).slice(0, 3);
       const share = (v, total) => total > 0 ? Math.round(v/total*100)+'%' : '—';
       const totalServices = rows.reduce((s,r)=>s+r.services,0);
       const defs = [
-        ['Лидер по выручке', 'revenue', fmt, totalRevenue, 'от общей выручки'],
-        ['Лидер по услугам', 'services', v => v+' '+(v%10===1&&v%100!==11?'услуга':(v%10>=2&&v%10<=4&&(v%100<10||v%100>=20)?'услуги':'услуг')), totalServices, 'от всех услуг'],
-        ['Лидер по ЧП салона', 'net', fmt, totalNet, 'от общей ЧП салона'],
+        ['Лидеры по вторичным и постоянным клиентам', 'returning', v => plural(v, 'клиент', 'клиента', 'клиентов'), ret.unique, 'от возвращающихся клиентов',
+          'Клиенты, которые были у мастера в периоде и к концу периода пришли в салон 2 раза и больше. Если клиент ходил к двум мастерам, он засчитан каждому, в общем итоге один раз.'],
+        ['Лидеры по услугам', 'services', v => plural(v, 'услуга', 'услуги', 'услуг'), totalServices, 'от всех услуг', ''],
+        ['Лидеры по ЧП салона', 'net', fmt, totalNet, 'от общей ЧП салона', ''],
       ];
-      el.innerHTML = defs.map(([label, key, f, total, ofText]) => {
-        const r = leaderOf(key);
-        return '<div class="busy-tile peak"><span class="bt-label">'+label+'</span><span class="bt-bottom">' +
-          (r ? '<span class="bt-value" title="'+esc(r.name)+'">'+esc(r.name)+'</span><span class="bt-sub"><b>'+esc(f(r[key]))+'</b> · '+share(r[key], total)+' '+ofText+'</span>'
-             : '<span class="bt-value">—</span><span class="bt-sub">Нет данных за период</span>') +
-          '</span></div>';
+      el.innerHTML = defs.map(([label, key, f, total, ofText, hint]) => {
+        const top = topOf(key);
+        return '<div class="busy-tile peak"><span class="bt-label"' + (hint ? ' title="'+esc(hint)+'"' : '') + '>'+label+'</span><div class="lt-list">' +
+          (top.length ? top.map((r, i) => '<div class="lt-row' + (i === 0 ? ' first' : '') + '"><span class="lt-rank">'+(i+1)+'</span><span class="lt-name" title="'+esc(r.name)+'">'+esc(r.name)+'</span>' +
+              '<span class="lt-val"><b>'+esc(f(r[key]))+'</b> · '+share(r[key], total)+'</span></div>').join('')
+            : '<div class="lt-row"><span class="lt-name">—</span><span class="lt-val">Нет данных за период</span></div>') +
+          '</div></div>';
       }).join('');
     })();
     // Закуп: pulled from actual day-closing procurement entries (real data,
