@@ -1462,8 +1462,7 @@
       <div class="stat"><span class="label" title="Уникальные клиенты, которые были в салоне за выбранный период (клиент, ходивший к двум мастерам, считается один раз).">Всего клиентов</span><span class="value" id="analyticsClientsTotal">—</span></div>
       <div class="stat"><span class="label" title="Клиенты периода, у которых к концу периода уже 2 визита и больше. Совпадает с итогом в таблице по мастерам.">Вторичных + постоянных</span><span class="value" id="analyticsClientsBack">—</span></div>
       <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
-      <div class="stat"><span class="label" title="Доля вторичных и постоянных среди клиентов выбранного периода: плитка «Вторичных + постоянных» / «Всего клиентов».">Возвращаемость · период</span><span class="value" id="analyticsReturnPeriod">—</span></div>
-      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз, по всей базе активных мастеров: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость · всё время</span><span class="value" id="analyticsReturnRate">—</span></div>
+      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз, по всей базе активных мастеров: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость за всё время</span><span class="value" id="analyticsReturnRate">—</span></div>
     </div>
 
     <div class="analytics-split viz-root">
@@ -3427,7 +3426,6 @@
       const set = (id, v) => { const e = document.getElementById(id); if(e) e.textContent = v; };
       set('analyticsClientsTotal', retInfo.total ? retInfo.total.toLocaleString('ru-RU') : '—');
       set('analyticsClientsBack', retInfo.total ? retInfo.unique.toLocaleString('ru-RU') : '—');
-      set('analyticsReturnPeriod', retInfo.total ? fmtPct(retInfo.unique / retInfo.total * 100) : '—');
     }
     // ---- Лидеры периода (топ-3): вторичные и постоянные клиенты, услуги, ЧП салона ----
     (function(){
