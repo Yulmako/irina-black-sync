@@ -1459,10 +1459,11 @@
       <div class="stat accent"><span class="label">Прибыль</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЗП мастеров</span><span class="value">—</span></div>
       <div class="stat"><span class="label">ЧП салона</span><span class="value">—</span></div>
-      <div class="stat"><span class="label" title="Все клиенты активных мастеров с именем и телефоном из записей. На сегодняшний день, без учёта периода.">Всего клиентов</span><span class="value" id="analyticsClientsTotal">—</span></div>
-      <div class="stat"><span class="label" title="Клиенты со статусом «Вторичные» (2 визита) и «Постоянные» (3 и больше). На сегодняшний день, без учёта периода.">Вторичных + постоянных</span><span class="value" id="analyticsClientsBack">—</span></div>
+      <div class="stat"><span class="label" title="Уникальные клиенты, которые были в салоне за выбранный период (клиент, ходивший к двум мастерам, считается один раз).">Всего клиентов</span><span class="value" id="analyticsClientsTotal">—</span></div>
+      <div class="stat"><span class="label" title="Клиенты периода, у которых к концу периода уже 2 визита и больше. Совпадает с итогом в таблице по мастерам.">Вторичных + постоянных</span><span class="value" id="analyticsClientsBack">—</span></div>
       <div class="stat"><span class="label">Новые клиенты</span><span class="value" id="analyticsNewClients">—</span></div>
-      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость</span><span class="value" id="analyticsReturnRate">—</span></div>
+      <div class="stat"><span class="label" title="Доля вторичных и постоянных среди клиентов выбранного периода: плитка «Вторичных + постоянных» / «Всего клиентов».">Возвращаемость · период</span><span class="value" id="analyticsReturnPeriod">—</span></div>
+      <div class="stat"><span class="label" title="Доля клиентов, вернувшихся хотя бы раз, по всей базе активных мастеров: (Вторичные + Постоянные) / все клиенты. На сегодняшний день, без учёта периода.">Возвращаемость · всё время</span><span class="value" id="analyticsReturnRate">—</span></div>
     </div>
 
     <div class="analytics-split viz-root">
@@ -3334,9 +3335,6 @@
     const { rows, tot } = buildReturnRows(); returnRows = rows.concat(rows.length ? [tot] : []);
     const el = document.getElementById('analyticsReturnRate');
     if(el) el.textContent = rows.length ? fmtPct(tot.pct) : '—';
-    const eT = document.getElementById('analyticsClientsTotal'), eB = document.getElementById('analyticsClientsBack');
-    if(eT) eT.textContent = rows.length ? tot.total.toLocaleString('ru-RU') : '—';
-    if(eB) eB.textContent = rows.length ? tot.back.toLocaleString('ru-RU') : '—';
     const body = document.getElementById('returnBody'); if(!body) return;
     document.getElementById('returnEmpty').hidden = rows.length > 0;
     const cell = n => n ? n : '<span class="cd-status-note">—</span>';
@@ -3383,16 +3381,18 @@
       const k = clientKeyOf(b); if(!k) continue;
       visitsUpTo.set(k, (visitsUpTo.get(k) || 0) + 1);
     }
-    const per = new Map(), uniq = new Set();
+    const per = new Map(), uniq = new Set(), all = new Set();
     for(const b of state.bookings){
       const d = dayStr(b.start); if(d < from || d > to || !counted(b)) continue;
-      const k = clientKeyOf(b); if(!k || (visitsUpTo.get(k) || 0) < 2) continue;
+      const k = clientKeyOf(b); if(!k) continue;
+      all.add(k);
+      if((visitsUpTo.get(k) || 0) < 2) continue;
       const m = visitMaster(b);
       if(!per.has(m)) per.set(m, new Set());
       per.get(m).add(k); uniq.add(k);
     }
     const byMaster = new Map(); per.forEach((set, m) => byMaster.set(m, set.size));
-    return { byMaster, unique: uniq.size };
+    return { byMaster, unique: uniq.size, total: all.size };
   }
   function renderAnalytics(){
     const from = document.getElementById('analyticsFrom').value;
@@ -3423,6 +3423,12 @@
     const totalSalary = rows.reduce((s,r)=>s+r.salary,0);
     const totalNet = rows.reduce((s,r)=>s+r.net,0);
     const retInfo = returningClientsByMaster(from, to);
+    {
+      const set = (id, v) => { const e = document.getElementById(id); if(e) e.textContent = v; };
+      set('analyticsClientsTotal', retInfo.total ? retInfo.total.toLocaleString('ru-RU') : '—');
+      set('analyticsClientsBack', retInfo.total ? retInfo.unique.toLocaleString('ru-RU') : '—');
+      set('analyticsReturnPeriod', retInfo.total ? fmtPct(retInfo.unique / retInfo.total * 100) : '—');
+    }
     // ---- Лидеры периода (топ-3): вторичные и постоянные клиенты, услуги, ЧП салона ----
     (function(){
       const el = document.getElementById('leaderTiles');
