@@ -2150,15 +2150,10 @@
     if(b.client_phone) return 'ph:' + b.client_phone + '|' + (b.client_name || '');
     return 'n:' + (b.client_name || '') + '|' + b.id;
   }
-  // Ручная отметка хранится и по записи, и по «клиент + день» — если zapis.kz пересоздаст запись с новым номером, отметка не потеряется
-  const newDayKey = b => newKeyOf(b) + '|' + dayStr(b.start);
-  // «Новый клиент» — только ручная отметка (звёздочка в Закрытии дня). Отметка zapis.kz больше не учитывается.
-  // Отметка хранится по записи и по «клиент + день» (если запись пересоздадут с новым номером, она не потеряется).
+  // «Новый клиент» — только ручная отметка (звёздочка на конкретной записи в Закрытии дня). Отметка zapis.kz не учитывается.
   function isNewBooking(b){
     if(isImportedBooking(b)) return false;
-    let o = dayClose.newOverride && dayClose.newOverride[b.id];
-    if(typeof o !== 'boolean') o = dayClose.newOverrideDay && dayClose.newOverrideDay[newDayKey(b)];
-    return o === true;
+    return !!(dayClose.newOverride && dayClose.newOverride[b.id] === true);
   }
   function newClientKeys(list){
     const keys = new Set();
@@ -3262,19 +3257,21 @@
     for(const b of list){
       if(!isNewBooking(b) || b.status === 'NOT_SERVED' || visitStatus(b.id) === 'cancelled') continue;
       const k = newKeyOf(b);
-      if(!byKey.has(k)) byKey.set(k, b);
+      if(!byKey.has(k)) byKey.set(k, { b, masters: [] });
+      const ms = byKey.get(k).masters, vm = visitMaster(b);
+      if(ms.indexOf(vm) < 0) ms.push(vm);   // новый гость у нескольких мастеров: в списке один раз, мастера — через запятую
       newVisitsInPeriod++;
     }
     const stLabel = id => ({ completed: 'Завершена', pending: 'Ожидает' }[visitStatus(id)] || 'Ожидает');
     const today = todayStr(), start = dayClose.tasksStart || today;
-    return Array.from(byKey.values()).map(b => {
+    return Array.from(byKey.values()).map(({ b, masters }) => {
       const key = clientKeyOf(b), d = dayStr(b.start), task = dayClose.clientTasks['new|' + key];
       // активность по новому клиенту: звонок администратора из задач (Клиенты → Задачи администратора)
       let call = '—', comment = '';
       if(task){ call = 'Позвонили ' + dmyStr(task.doneAt); comment = task.comment || ''; }
       else if(d >= start) call = today > d ? 'Ожидает звонка' : 'Звонок завтра';
       return { key, date: d, time: timeStr(b.start), name: b.client_name || 'Без имени', phone: b.client_phone || '',
-        master: visitMaster(b), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id), call, comment, called: !!task };
+        master: masters.join(', '), services: visitServices(b).join(', '), online: !!b.online, status: stLabel(b.id), call, comment, called: !!task };
     });
   }
   let returnRows = [];
@@ -4101,7 +4098,6 @@
   const dayClose = {
     prices: {},
     priceSyncAsked: false,   // один раз предлагали заменить суммы в открытых днях на данные zapis.kz
-    newOverrideDay: {}, // то же по «клиент|день»: страховка, если запись в zapis.kz пересоздадут с новым номером
     newOverride: {}, // id записи → true/false: ручная отметка «новый клиент» (единственный источник: данные zapis.kz не учитываются)
     masterPaid: {},  // дата → { мастер → { amount, on } } отметки «Выплачено» в таблице выплат (вкладка «Персонал»)
     staffFines: {},  // дата → [{ staffId, amount, note }] штрафы персонала (вычитаются из его ЗП)
@@ -4412,7 +4408,7 @@
 
   function newStarHtml(v, editable, vStatus){
     if(isImportedBooking(v) || v.status === 'NOT_SERVED') return '';
-    const on = isNewBooking(v), manual = typeof dayClose.newOverride[v.id] === 'boolean' || typeof (dayClose.newOverrideDay || {})[newDayKey(v)] === 'boolean';
+    const on = isNewBooking(v), manual = typeof dayClose.newOverride[v.id] === 'boolean';
     const title = (on ? 'Новый клиент' : 'Не новый клиент') + (manual ? ' (отмечено вручную)' : '') + (editable ? '. Нажмите, чтобы ' + (on ? 'снять отметку' : 'отметить как нового') : '');
     return '<button type="button" class="cd-new-star'+(on ? ' on' : '')+(manual ? ' manual' : '')+'" data-booking="'+v.id+'" '+(editable ? '' : 'disabled ')+'title="'+esc(title)+'" aria-pressed="'+on+'" aria-label="Новый клиент">'+(on ? '★ Новый клиент' : '☆')+'</button>';
   }
@@ -6636,9 +6632,7 @@
       const b = state.bookings.find(x => String(x.id) === star.dataset.booking);
       if(b){
         const want = !isNewBooking(b);
-        if(!dayClose.newOverrideDay) dayClose.newOverrideDay = {};
-        if(!want){ delete dayClose.newOverride[b.id]; delete dayClose.newOverrideDay[newDayKey(b)]; }
-        else { dayClose.newOverride[b.id] = want; dayClose.newOverrideDay[newDayKey(b)] = want; }
+        if(want) dayClose.newOverride[b.id] = true; else delete dayClose.newOverride[b.id];
         scheduleSave('day_close');
         renderCloseDay();
       }
@@ -8181,7 +8175,7 @@
       prices: dayClose.prices, consumables: dayClose.consumables,
       procurement: dayClose.procurement, stockIn: dayClose.stockIn, productSales: dayClose.productSales,
       serviceStatus: dayClose.serviceStatus, writeoffs: dayClose.writeoffs,
-      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, newOverrideDay: dayClose.newOverrideDay, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
+      adjustments: dayClose.adjustments, priceAuto: dayClose.priceAuto, clientTasks: dayClose.clientTasks, clientSource: dayClose.clientSource, tasksStart: dayClose.tasksStart, priceManual: dayClose.priceManual, priceSyncAsked: dayClose.priceSyncAsked, newOverride: dayClose.newOverride, staffFines: dayClose.staffFines, masterPaid: dayClose.masterPaid, masterAdj: dayClose.masterAdj, masterPub: dayClose.masterPub, staff: dayClose.staff, closed: dayClose.closed,
       visitZone: dayClose.visitZone, serviceOverride: dayClose.serviceOverride, masterOverride: dayClose.masterOverride, serviceMap: dayClose.serviceMap, serviceCatalog: cloneCatalog(), catalogVersion: dayClose.catalogVersion || CATALOG_PRESET_VERSION,
     };
   }
@@ -8293,7 +8287,6 @@
     else if(!dayClose.tasksStart){ dayClose.tasksStart = todayStr(); setTimeout(() => scheduleSave('day_close'), 0); }
     dayClose.priceSyncAsked = !!dc.priceSyncAsked;
     dayClose.newOverride = dc.newOverride || {};
-    dayClose.newOverrideDay = dc.newOverrideDay || {};
     dayClose.staffFines = dc.staffFines || {};
     dayClose.masterPaid = dc.masterPaid || {};
     dayClose.consumables = dc.consumables || {};
